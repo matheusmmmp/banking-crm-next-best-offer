@@ -3,7 +3,7 @@
 Projeto independente de portfólio de Matheus Pereira, direcionado a competências de modelagem de CRM. Objetivo: recomendar novos produtos bancários com base em histórico mensal, sem confundir propensão com impacto causal. Não é projeto do Bradesco nem sistema bancário de produção.
 
 ## Status
-Starter local v0.1: contratos de elegibilidade e labels, MAP@7, ranking determinístico, smoke sintético (popularidade e regressão logística), testes e configuração de CI. Implementações de Databricks/PySpark/Delta, LightGBM/XGBoost, MLflow, SHAP, Power BI e benchmark Santander são próximas etapas dirigidas pelo prompt, não funcionalidades validadas. Ver docs/STATUS.md.
+Etapas **E0 + E1 concluídas localmente** (v0.2.0): contratos de elegibilidade/labels separados, ranking determinístico validado (A2), suíte completa de métricas de ranking/binárias/bootstrap/orçamento não-causal (A4), fixture sintética com edge cases e testes anti-leakage (A3), manifesto SHA-256 + quarantine + escrita idempotente local (`local_pandas_fallback`), ADRs iniciais e perfis `configs/{smoke,dev,full}.yml`. Execuções reais em **Databricks/PySpark/Delta**, download dos dados **Santander**, **LightGBM/XGBoost/MLflow/SHAP**, **Power BI** e **CI remoto** permanecem pendentes/bloqueadas. Ver [docs/STATUS.md](docs/STATUS.md) e [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Começar
 ```bash
