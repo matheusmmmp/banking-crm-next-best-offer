@@ -1,1 +1,1 @@
-"""Banking CRM NBO: synthetic starter and contracts."""
+"""Banking CRM Next Best Offer (NBO): modular batch ranking pipeline."""
