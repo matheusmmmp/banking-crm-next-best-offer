@@ -1,0 +1,19 @@
+dataset: santander-product-recommendation
+top_k: 7
+seed: 42
+split_by: target_month
+train_end: "2016-01"
+validation: ["2016-02", "2016-03"]
+calibration: "2016-04"
+final_test: "2016-05"
+unlabeled_scoring: "2016-06"
+test_sealed: true
+profiles:
+  local_smoke:
+    data_kind: synthetic
+  databricks_dev:
+    data_kind: competition
+    sample_by_customer: true
+  full:
+    data_kind: competition
+    sample_by_customer: false
