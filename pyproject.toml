@@ -7,7 +7,10 @@ name = "banking-crm-next-best-offer"
 version = "0.2.0"
 description = "Portfolio CRM next best offer: contracts, temporal metrics, and modular pipeline"
 requires-python = ">=3.10"
-dependencies = ["numpy", "pandas", "scikit-learn", "pyyaml"]
+dependencies = ["numpy", "pandas", "scikit-learn", "joblib", "pyyaml"]
+
+[project.scripts]
+nbo = "nbo.pipeline:main"
 
 [project.optional-dependencies]
 # Resolver e travar versoes compativeis com o Databricks Runtime antes do uso (ver ADR-002).

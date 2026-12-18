@@ -10,9 +10,13 @@ synthetic:
   n_products: 8
   start_month: "2015-01"
   n_months: 8
-  train_target_end: "2015-05"
+  train_target_end: "2015-03"
+  validation_target_months: ["2015-04", "2015-05"]
   validation_target_month: "2015-06"
+  calibration_target_month: "2015-06"
   eval_target_month: "2015-07"
+  final_test_target_month: "2015-07"
+  unlabeled_scoring_target_month: "2015-09"
   gap_rate: 0.05
   dropout_rate: 0.05
   null_state_rate: 0.02

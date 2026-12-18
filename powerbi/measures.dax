@@ -2,22 +2,40 @@
 -- Power BI DAX Measures — Banking CRM: Next Best Offer (NBO)
 -- ============================================================================
 -- IMPORTANTE:
--- 1. Nunca calcule MAP como AVERAGE(map_at_k) entre meses ou coortes.
---    Use sempre SUM(sum_ap) / SUM(query_count) com filtro único de k e modelo.
--- 2. Nunca calcule Lift como média de lifts por produto.
---    Use sempre razão de denominadores/numeradores agregados.
--- 3. Resultados de perfil local-smoke carregam data_kind = "SYNTHETIC_SMOKE_ONLY".
+-- 1. Todas as medidas de ranking exigem HASONEVALUE em run_id, model_id, cohort
+--    e k para impedir soma acidental de denominadores entre modelos ou K distintos.
+-- 2. Nunca calcule MAP como AVERAGE(map_at_k) entre meses: use sempre
+--    DIVIDE(SUM(sum_ap), SUM(query_count)).
+-- 3. Resultados do perfil local-smoke carregam data_kind = "SYNTHETIC_SMOKE_ONLY".
 -- ============================================================================
 
 -- 1. Ranking (grão: FactRankingMetrics = run_id, target_month, model_id, cohort, k)
 Total Queries =
-SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    SUM ( FactRankingMetrics[query_count] )
+)
 
 Total Positive Queries =
-SUM ( FactRankingMetrics[positive_query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    SUM ( FactRankingMetrics[positive_query_count] )
+)
 
 Total New Acquisitions =
-SUM ( FactRankingMetrics[total_positives] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    SUM ( FactRankingMetrics[total_positives] )
+)
 
 Zero Positive Share =
 DIVIDE (
@@ -26,62 +44,134 @@ DIVIDE (
 )
 
 MAP at K =
-DIVIDE (
-    SUM ( FactRankingMetrics[sum_ap] ),
-    SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUM ( FactRankingMetrics[sum_ap] ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
 )
 
 Weighted Recall at K =
-DIVIDE (
-    SUMX (
-        FactRankingMetrics,
-        FactRankingMetrics[recall_at_k] * FactRankingMetrics[query_count]
-    ),
-    SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUMX (
+            FactRankingMetrics,
+            FactRankingMetrics[recall_at_k] * FactRankingMetrics[query_count]
+        ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
+)
+
+Weighted Precision at K =
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUMX (
+            FactRankingMetrics,
+            FactRankingMetrics[precision_at_k] * FactRankingMetrics[query_count]
+        ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
 )
 
 Weighted NDCG at K =
-DIVIDE (
-    SUMX (
-        FactRankingMetrics,
-        FactRankingMetrics[ndcg_at_k] * FactRankingMetrics[query_count]
-    ),
-    SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUMX (
+            FactRankingMetrics,
+            FactRankingMetrics[ndcg_at_k] * FactRankingMetrics[query_count]
+        ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
 )
 
 Weighted Hit Rate at K =
-DIVIDE (
-    SUMX (
-        FactRankingMetrics,
-        FactRankingMetrics[hit_rate_at_k] * FactRankingMetrics[query_count]
-    ),
-    SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUMX (
+            FactRankingMetrics,
+            FactRankingMetrics[hit_rate_at_k] * FactRankingMetrics[query_count]
+        ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
 )
 
-Avg Catalog Coverage at K =
-AVERAGE ( FactRankingMetrics[catalog_coverage_at_k] )
+Catalog Coverage at K =
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[target_month] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    MAX ( FactRankingMetrics[catalog_coverage_at_k] )
+)
 
 Abstention Rate =
-DIVIDE (
-    SUMX (
-        FactRankingMetrics,
-        FactRankingMetrics[abstention_rate] * FactRankingMetrics[query_count]
-    ),
-    SUM ( FactRankingMetrics[query_count] )
+IF (
+    HASONEVALUE ( FactRankingMetrics[run_id] )
+        && HASONEVALUE ( FactRankingMetrics[model_id] )
+        && HASONEVALUE ( FactRankingMetrics[cohort] )
+        && HASONEVALUE ( FactRankingMetrics[k] ),
+    DIVIDE (
+        SUMX (
+            FactRankingMetrics,
+            FactRankingMetrics[abstention_rate] * FactRankingMetrics[query_count]
+        ),
+        SUM ( FactRankingMetrics[query_count] )
+    )
 )
 
 -- 2. Performance por Produto (grão: FactProductPerformance = run_id, target_month, model_id, product_id, k)
 Eligible Pairs =
-SUM ( FactProductPerformance[eligible_count] )
+IF (
+    HASONEVALUE ( FactProductPerformance[run_id] )
+        && HASONEVALUE ( FactProductPerformance[model_id] )
+        && HASONEVALUE ( FactProductPerformance[k] ),
+    SUM ( FactProductPerformance[eligible_count] )
+)
 
 Selected Pairs =
-SUM ( FactProductPerformance[selected_count] )
+IF (
+    HASONEVALUE ( FactProductPerformance[run_id] )
+        && HASONEVALUE ( FactProductPerformance[model_id] )
+        && HASONEVALUE ( FactProductPerformance[k] ),
+    SUM ( FactProductPerformance[selected_count] )
+)
 
 Captured Hits =
-SUM ( FactProductPerformance[hit_count] )
+IF (
+    HASONEVALUE ( FactProductPerformance[run_id] )
+        && HASONEVALUE ( FactProductPerformance[model_id] )
+        && HASONEVALUE ( FactProductPerformance[k] ),
+    SUM ( FactProductPerformance[hit_count] )
+)
 
 Total Eligible Positives =
-SUM ( FactProductPerformance[total_positive_count] )
+IF (
+    HASONEVALUE ( FactProductPerformance[run_id] )
+        && HASONEVALUE ( FactProductPerformance[model_id] )
+        && HASONEVALUE ( FactProductPerformance[k] ),
+    SUM ( FactProductPerformance[total_positive_count] )
+)
 
 Observed Population Rate =
 DIVIDE (
@@ -109,13 +199,21 @@ DIVIDE (
 
 -- 3. Monitoramento & Drift (grão: FactMonitoringMonthly = run_id, target_month, model_id, metric_name)
 Score PSI vs Train =
-CALCULATE (
-    MAX ( FactMonitoringMonthly[metric_value] ),
-    FactMonitoringMonthly[metric_name] = "score_psi_vs_train"
+IF (
+    HASONEVALUE ( FactMonitoringMonthly[run_id] )
+        && HASONEVALUE ( FactMonitoringMonthly[model_id] ),
+    CALCULATE (
+        MAX ( FactMonitoringMonthly[metric_value] ),
+        FactMonitoringMonthly[metric_name] = "score_psi_vs_train"
+    )
 )
 
 Active Monitoring Alerts =
-CALCULATE (
-    COUNTROWS ( FactMonitoringMonthly ),
-    FactMonitoringMonthly[alert_status] IN { "WARN", "ALERT" }
+IF (
+    HASONEVALUE ( FactMonitoringMonthly[run_id] )
+        && HASONEVALUE ( FactMonitoringMonthly[model_id] ),
+    CALCULATE (
+        COUNTROWS ( FactMonitoringMonthly ),
+        FactMonitoringMonthly[alert_status] IN { "WARN", "ALERT" }
+    )
 )

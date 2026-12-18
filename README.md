@@ -10,8 +10,10 @@ Etapas **E0 + E1 concluídas localmente** (v0.2.0): contratos de elegibilidade/l
 python -m pip install -e .
 python -m unittest discover -s tests -v
 python -m nbo.smoke
+nbo synthetic-all --out outputs/demo-001
+python scripts/verify_bi.py outputs/demo-001/bi
 ```
-Resultados de smoke são sintéticos; o único objetivo é testar o caminho local. Para dados reais de competição, aceite regras e baixe pelo Kaggle, mantenha-os privados. Nunca adicione CSVs/tokens ao Git.
+Resultados de smoke e `synthetic-all` são exclusivamente sintéticos (`SYNTHETIC_SMOKE_ONLY`); o único objetivo é testar o pipeline local de ponta a ponta. Para dados reais de competição, aceite regras e baixe pelo Kaggle em `data/raw/`, mantenha-os privados e valide o manifesto SHA-256 (`python scripts/generate_manifest.py`). Nunca adicione CSVs/tokens ao Git.
 
 ## Entrega para Gemini
 Abra PROMPT_GEMINI_NBO.md e GEMINI.md na raiz; Gemini CLI deve ler o contexto automaticamente. Para Gemini chat, anexe o prompt e o ZIP ou arquivos de especificação, peça implementação incremental e não permita que invente execuções. Drive serve de handoff. Veja docs/PROJETO.md e docs/REFERENCIAS.md. 
