@@ -1,0 +1,24 @@
+profile: databricks-dev
+data_kind: competition
+execution_engine: pyspark_delta
+protocol_path: configs/protocol.yml
+seed: 42
+top_k: 7
+precision_denominator: k
+sampling:
+  sample_by_customer_hash: true
+  sample_fraction: 0.05
+  hash_salt: "nbo_v1_dev"
+  max_train_rows_cpu: 1500000
+  max_eval_customers: 50000
+paths:
+  raw_dir: data/raw
+  bronze_table: "${NBO_CATALOG}.${NBO_SCHEMA}.bronze_santander_raw"
+  silver_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_customer_snapshots"
+  quarantine_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_quarantine"
+  gold_prefix: "${NBO_CATALOG}.${NBO_SCHEMA}.gold"
+  output_dir: outputs/dev
+data_quality:
+  max_quarantine_rate: 0.02
+  fail_on_duplicate_keys: true
+  fail_on_schema_mismatch: true

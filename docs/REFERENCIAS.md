@@ -14,7 +14,5 @@
 | [SHAP TreeExplainer](https://shap.readthedocs.io/en/latest/generated/shap.TreeExplainer.html) | Explicabilidade de árvores; declarar espaço de saída e background. |
 | [Power BI — star schema](https://learn.microsoft.com/en-us/power-bi/guidance/star-schema) | Modelo dimensional, grain explícito e medidas agregadas com denominadores. |
 | [Microsoft — Databricks Power Query connector](https://learn.microsoft.com/en-us/power-query/connectors/databricks-azure) | Integração depende de workspace/credenciais; fallback por CSV. |
-| [Gemini — prompt design](https://docs.cloud.google.com/gemini/platform/models/prompts/prompt-design-strategies) | Objetivo, contexto, instruções, restrições, critérios verificáveis. |
-| [Gemini CLI — GEMINI.md](https://geminicli.com/docs/cli/gemini-md/) | Contexto permanente no repositório. |
 
 As referências são técnicas, não garantias de versão instalada ou suporte no plano pessoal. O projeto não estima efetividade causal de ofertas nem reproduz metodologia interna de qualquer banco.

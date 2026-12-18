@@ -29,7 +29,7 @@ flowchart TB
 4. Baselines antes de árvore/ranker; não prometer ganho. Avaliação temporal auditável.
 5. Treino de aprendizado de máquina CPU com amostra por hash de cliente se necessário; não coletar base completa em pandas.
 6. Delta+Spark para engenharia de dados; MLflow para experimentos. Power BI somente marts agregados.
-7. Git repositório privado e arquivos de dados ignorados. Google Drive é handoff, não fonte autoritativa de versionamento.
+7. Repositório Git versiona exclusivamente código, testes, configurações e documentação; arquivos de dados e credenciais ficam bloqueados no `.gitignore`.
 8. Sem informações de margem, exposição, consentimento ou controle: simulação de negócio e desenho A/B separados do que foi medido.
 
 ## Plano estimado
@@ -43,4 +43,4 @@ Prazo condicional à disponibilidade de dados, acesso e cotas.
 ## Critérios mínimos de apresentação
 Um slide/diagrama da arquitetura, tabela real de comparação, curva de ganhos do teste, exemplo sintético de ranking interpretável, limitações claras e um runbook. Se houver somente smoke sintético, dizer isso explicitamente.
 
-Ver PROMPT_GEMINI_NBO.md para requisitos, schema, protocolo temporal e testes de aceite. 
+Ver `docs/ADRs/`, `docs/DATA_CARD.md`, `docs/MODEL_CARD.md` e `docs/runbook.md` para decisões arquiteturais, schema, protocolo temporal e operação.

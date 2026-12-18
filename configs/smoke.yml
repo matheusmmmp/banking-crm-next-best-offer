@@ -1,0 +1,27 @@
+profile: local-smoke
+data_kind: SYNTHETIC_SMOKE_ONLY
+execution_engine: local_pandas_fallback
+protocol_path: configs/protocol.yml
+seed: 42
+top_k: 7
+precision_denominator: k
+synthetic:
+  n_customers: 300
+  n_products: 8
+  start_month: "2015-01"
+  n_months: 8
+  train_target_end: "2015-03"
+  validation_target_months: ["2015-04", "2015-05"]
+  validation_target_month: "2015-06"
+  calibration_target_month: "2015-06"
+  eval_target_month: "2015-07"
+  final_test_target_month: "2015-07"
+  unlabeled_scoring_target_month: "2015-09"
+  gap_rate: 0.05
+  dropout_rate: 0.05
+  null_state_rate: 0.02
+data_quality:
+  max_quarantine_rate: 0.05
+  fail_on_duplicate_keys: true
+  fail_on_schema_mismatch: true
+output_dir: outputs/smoke

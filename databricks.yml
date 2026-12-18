@@ -1,0 +1,28 @@
+# Databricks Declarative Automation Bundle (DAB) — Banking CRM NBO
+# STATUS: NOT EXECUTED (requires authenticated Databricks workspace & CLI validation).
+# Zero paid resources provisioned by default; no schedules; no automatic promotion.
+
+bundle:
+  name: banking-crm-next-best-offer
+
+include:
+  - resources/jobs.yml
+
+artifacts:
+  nbo:
+    type: whl
+    path: .
+    build: python -m pip wheel --no-deps --wheel-dir dist .
+
+variables:
+  source_csv:
+    description: Private UC Volume path to authorized Kaggle train_ver2.csv
+  output_root:
+    description: Private UC Volume output directory per immutable run_id
+  git_commit:
+    description: Frozen Git SHA matching the built wheel artifact
+
+targets:
+  dev:
+    mode: development
+    default: true
