@@ -1,9 +1,10 @@
 """Synthetic end-to-end local smoke pipeline; NOT an estimate of real CRM performance.
 
 Exercises: config validation, Bronze/Silver/Quarantine local ingestion, idempotent writes,
-point-in-time features, separated candidates vs targets, B0 popularity + B2 logistic
-regression, deterministic ranking + A2 validation, full ranking metrics + paired bootstrap
-CI, non-causal contact-budget simulation, and attrition reporting.
+full point-in-time features (1/3/6m windows + transitions + recency), separated candidates
+vs targets, B0/B1/B2-OvR models, isolated calibration split, serving-safe batch scoring
+(including unlabeled future month), A2 validation, full ranking + binary metrics, paired
+bootstrap CI, non-causal budget simulation, monitoring PSI, and Power BI Star Schema CSVs.
 """
 from __future__ import annotations
 
@@ -14,21 +15,24 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from .baselines import (
+    LogisticOneVsRestBaseline,
+    PopularityBaseline,
+    ProbabilityCalibrator,
+    SegmentedPopularityBaseline,
+    compute_reliability_curve,
+)
 from .config import load_run_config
 from .contracts import (
     build_product_candidates,
     build_product_targets,
     compute_attrition_report,
-    validate_recommendations,
 )
-from .features import FEATURE_VERSION_E1, build_point_in_time_features
+from .export import build_product_performance_rows, export_powerbi_star_schema
+from .features import FEATURE_VERSION_E3, build_point_in_time_features
 from .ingest import EXECUTION_ENGINE_LOCAL, ingest_snapshots_local, write_idempotent_slice
+from .labels import build_observable_actual_map
 from .logging_utils import get_logger, log_event
 from .metrics import (
     apk,
@@ -37,7 +41,8 @@ from .metrics import (
     paired_bootstrap_ci,
     simulate_contact_budget,
 )
-from .ranking import rank_scored_candidates
+from .monitoring import build_monitoring_monthly_rows
+from .score import score_cutoff_batch
 from .synthetic import DATA_KIND_SYNTHETIC, generate_synthetic_snapshots
 
 logger = get_logger("nbo.smoke")
@@ -96,7 +101,7 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
     )
 
     # Separated Gold tables: features (<= t), candidates (t only), targets (t -> t+1 offline only)
-    features_df = build_point_in_time_features(silver, products)
+    features_df = build_point_in_time_features(silver, products, feature_version=FEATURE_VERSION_E3)
     candidates_df = build_product_candidates(silver, products)
     targets_df = build_product_targets(silver, products, candidates=candidates_df)
     attrition_df = compute_attrition_report(silver, products)
@@ -116,95 +121,76 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
     )
 
     train_target_end = pd.Period(str(syn_cfg.get("train_target_end", "2015-05")), freq="M")
+    cal_target_month = pd.Period(str(syn_cfg.get("validation_target_month", "2015-06")), freq="M")
     eval_target_month = pd.Period(str(syn_cfg.get("eval_target_month", "2015-07")), freq="M")
     eval_cutoff_month = eval_target_month - 1
+    unlabeled_cutoff_month = silver["month"].max()
 
-    train = dataset.loc[(dataset["target_month"] <= train_target_end) & dataset["observed"]].copy()
+    train_df = dataset.loc[(dataset["target_month"] <= train_target_end) & dataset["observed"]].copy()
+    cal_df = dataset.loc[(dataset["target_month"] == cal_target_month) & dataset["observed"]].copy()
     eval_df = dataset.loc[(dataset["target_month"] == eval_target_month) & dataset["observed"]].copy()
 
-    # Observable evaluation population at eval_cutoff_month (including 0-candidate & 0-acquisition customers!)
-    active_at_cutoff = set(
-        silver.loc[silver["month"] == eval_cutoff_month, "customer_id"].tolist()
-    )
-    present_at_target = set(
-        silver.loc[silver["month"] == eval_target_month, "customer_id"].tolist()
-    )
-    observable_customers = sorted(active_at_cutoff & present_at_target)
-    actual: dict[tuple[str, pd.Period], list[str]] = {
-        (cid, eval_cutoff_month): [] for cid in observable_customers
-    }
-    for (cid, cutoff), grp in eval_df.groupby(["customer_id", "cutoff_month"]):
-        actual[(str(cid), cutoff)] = grp.loc[grp["y"].eq(1), "product_id"].tolist()
+    actual = build_observable_actual_map(silver, targets_df, target_month=eval_target_month)
 
-    # B0: Conditional eligible acquisition popularity learned strictly on train
-    popularity = train.groupby("product_id")["y"].mean().to_dict()
-
-    # B2: Logistic regression pipeline fit strictly on train (no leakage)
-    num_features = [
-        "owned_count_t",
-        "known_product_count_t",
-        "history_months_observed",
-        "tenure_since_first_seen_months",
-        "has_prev_1m_snapshot",
-        "owned_delta_1m",
+    models = [
+        PopularityBaseline(),
+        SegmentedPopularityBaseline(min_segment_support=25),
+        LogisticOneVsRestBaseline(products=tuple(products), seed=cfg.seed, min_positives=5),
     ]
-    cat_features = ["product_id"]
-    feature_cols = cat_features + num_features
-
-    preprocessor = ColumnTransformer(
-        transformers=[
-            ("product", OneHotEncoder(handle_unknown="ignore"), cat_features),
-            (
-                "numeric",
-                Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]),
-                num_features,
-            ),
-        ]
-    )
-    logistic_model = Pipeline(
-        [
-            ("prep", preprocessor),
-            ("clf", LogisticRegression(max_iter=500, random_state=cfg.seed)),
-        ]
-    )
-    logistic_model.fit(train[feature_cols], train["y"].astype(int))
-
-    model_scores = {
-        "b0_popularity": eval_df["product_id"].map(popularity).fillna(0.0).to_numpy(dtype=float),
-        "b2_logistic": logistic_model.predict_proba(eval_df[feature_cols])[:, 1],
-    }
 
     results: list[dict[str, Any]] = []
-    eval_rows: list[dict[str, Any]] = []
+    fact_ranking_rows: list[dict[str, Any]] = []
+    fact_product_frames: list[pd.DataFrame] = []
+    fact_monitoring_frames: list[pd.DataFrame] = []
     budget_frames: list[pd.DataFrame] = []
+    models_meta: list[dict[str, Any]] = []
     preds_by_model: dict[str, dict[tuple[str, pd.Period], list[str]]] = {}
+    demo_ranked: pd.DataFrame | None = None
 
-    for model_name, raw_scores in model_scores.items():
-        scored = eval_df[["customer_id", "cutoff_month", "product_id", "state_at_cutoff", "y"]].copy()
-        scored["model_score"] = raw_scores
-        ranked = rank_scored_candidates(
-            scored,
-            k=cfg.top_k,
-            products=products,
-            run_id=run_id,
-            model_version=f"{model_name}_v0",
-            data_version=data_version,
-            score_col="model_score",
+    for model in models:
+        model.fit(train_df, train_df["y"].astype(int))
+        model_id = model.model_name
+
+        # Isolated calibration on cal_target_month (never on train or eval)
+        cal_raw_scores = model.predict_scores(cal_df)
+        calibrator = ProbabilityCalibrator(method="sigmoid", per_product=False).fit(
+            cal_raw_scores, cal_df["y"].astype(int).to_numpy()
         )
-        validate_recommendations(ranked, silver, products, k=cfg.top_k)
 
+        # Serving-safe batch scoring at eval_cutoff_month
+        ranked_full = score_cutoff_batch(
+            silver,
+            products,
+            model,
+            cutoff_month=eval_cutoff_month,
+            calibrator=calibrator,
+            k=cfg.top_k,
+            run_id=run_id,
+            model_version=f"{model_id}_v1",
+            data_version=data_version,
+        )
         write_idempotent_slice(
-            ranked,
+            ranked_full,
             out / "recommendation_scores",
-            partition_key=f"{run_id}_{model_name}_{eval_target_month}",
+            partition_key=f"{run_id}_{model_id}_{eval_target_month}",
             key_cols=["run_id", "customer_id", "cutoff_month", "product_id"],
         )
 
+        # Filter recommendations strictly to the observable evaluation denominator
+        observable_cids = {cid for cid, _ in actual}
+        ranked_eval = ranked_full.loc[ranked_full["customer_id"].astype(str).isin(observable_cids)].copy()
+
         preds: dict[tuple[str, pd.Period], list[str]] = {
             (str(cid), cutoff): grp["product_id"].tolist()
-            for (cid, cutoff), grp in ranked.groupby(["customer_id", "cutoff_month"])
+            for (cid, cutoff), grp in ranked_eval.groupby(["customer_id", "cutoff_month"])
         }
-        preds_by_model[model_name] = preds
+        preds_by_model[model_id] = preds
+
+        # Evaluate raw vs calibrated scores on eval_df
+        eval_raw = model.predict_scores(eval_df)
+        eval_cal = calibrator.transform(eval_raw)
+        scored_eval = eval_df[["customer_id", "cutoff_month", "product_id", "y"]].copy()
+        scored_eval["model_score"] = eval_cal
 
         suite = evaluate_ranking_suite(
             actual,
@@ -213,23 +199,71 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
             ks=(1, 3, 7),
             precision_denominator=cfg.precision_denominator,
         )
-        bin_metrics = binary_classification_metrics(
-            scored["y"].astype(int).to_numpy(),
-            scored["model_score"].to_numpy(dtype=float),
-            products=scored["product_id"].to_numpy(),
+        bin_raw = binary_classification_metrics(
+            scored_eval["y"].astype(int).to_numpy(),
+            eval_raw,
+            products=scored_eval["product_id"].to_numpy(),
             is_probability=True,
         )
-        budget_df = simulate_contact_budget(scored, unit="customer_product")
-        budget_df["model"] = model_name
+        bin_cal = binary_classification_metrics(
+            scored_eval["y"].astype(int).to_numpy(),
+            eval_cal,
+            products=scored_eval["product_id"].to_numpy(),
+            is_probability=True,
+        )
+        compute_reliability_curve(scored_eval["y"].astype(int).to_numpy(), eval_cal).to_csv(
+            out / f"reliability_{model_id}.csv", index=False, encoding="utf-8"
+        )
+
+        budget_df = simulate_contact_budget(scored_eval, unit="customer_product")
+        budget_df["model"] = model_id
         budget_df["data_kind"] = DATA_KIND_SYNTHETIC
         budget_frames.append(budget_df)
+
+        fact_product_frames.append(
+            build_product_performance_rows(
+                scored_eval_df=scored_eval,
+                ranked_df=ranked_eval,
+                run_id=run_id,
+                target_month=str(eval_target_month),
+                model_id=model_id,
+                data_kind=DATA_KIND_SYNTHETIC,
+                k=cfg.top_k,
+            )
+        )
+
+        train_scores = calibrator.transform(model.predict_scores(train_df))
+        fact_monitoring_frames.append(
+            build_monitoring_monthly_rows(
+                train_scores=train_scores,
+                current_scores=eval_cal,
+                ranked_df=ranked_eval,
+                catalog_products=products,
+                train_features=train_df,
+                current_features=eval_df,
+                run_id=run_id,
+                target_month=str(eval_target_month),
+                model_id=model_id,
+                data_kind=DATA_KIND_SYNTHETIC,
+                label_matured=True,
+            )
+        )
+
+        models_meta.append(
+            {
+                "model_id": model_id,
+                "model_family": model.__class__.__name__,
+                "is_probabilistic": True,
+                "calibration_method": calibrator.effective_method_,
+            }
+        )
 
         k7 = suite["by_k"][7]
         results.append(
             {
                 "data_kind": DATA_KIND_SYNTHETIC,
                 "execution_engine": EXECUTION_ENGINE_LOCAL,
-                "model": model_name,
+                "model": model_id,
                 "target_month": str(eval_target_month),
                 "map_at_1": suite["by_k"][1]["map"],
                 "map_at_3": suite["by_k"][3]["map"],
@@ -243,41 +277,87 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
                 "catalog_coverage_at_7": k7["catalog_coverage"],
                 "abstention_rate": suite["abstention_rate"],
                 "zero_positive_share": suite["zero_positive_share"],
-                "micro_pr_auc": bin_metrics["micro"]["pr_auc"],
-                "micro_roc_auc": bin_metrics["micro"]["roc_auc"],
-                "micro_brier": bin_metrics["micro"]["brier_score"],
-                "micro_ece": bin_metrics["micro"]["ece"],
+                "micro_pr_auc": bin_cal["micro"]["pr_auc"],
+                "micro_roc_auc": bin_cal["micro"]["roc_auc"],
+                "micro_brier_raw": bin_raw["micro"]["brier_score"],
+                "micro_brier_calibrated": bin_cal["micro"]["brier_score"],
+                "micro_ece_raw": bin_raw["micro"]["ece"],
+                "micro_ece_calibrated": bin_cal["micro"]["ece"],
                 "n_queries": suite["n_queries"],
                 "total_positives": suite["total_positives"],
             }
         )
 
-        for k_val, k_metrics in suite["by_k"].items():
-            for metric_name in ("map", "recall", "precision", "ndcg", "hit_rate", "catalog_coverage"):
-                eval_rows.append(
-                    {
-                        "run_id": run_id,
-                        "data_kind": DATA_KIND_SYNTHETIC,
-                        "execution_engine": EXECUTION_ENGINE_LOCAL,
-                        "target_month": str(eval_target_month),
-                        "model": model_name,
-                        "cohort": "all_observable",
-                        "k": k_val,
-                        "metric": metric_name,
-                        "value": k_metrics[metric_name],
-                        "sample_n": suite["n_queries"],
-                        "sum_ap": k_metrics["sum_ap"] if metric_name == "map" else None,
-                        "query_count": k_metrics["query_count"],
-                    }
-                )
+        for k_val, km in suite["by_k"].items():
+            fact_ranking_rows.append(
+                {
+                    "run_id": run_id,
+                    "data_kind": DATA_KIND_SYNTHETIC,
+                    "execution_engine": EXECUTION_ENGINE_LOCAL,
+                    "target_month": str(eval_target_month),
+                    "model_id": model_id,
+                    "cohort": "all_observable",
+                    "k": int(k_val),
+                    "query_count": suite["n_queries"],
+                    "positive_query_count": suite["n_positive_queries"],
+                    "total_positives": suite["total_positives"],
+                    "sum_ap": km["sum_ap"],
+                    "map_at_k": km["map"],
+                    "recall_at_k": km["recall"],
+                    "precision_at_k": km["precision"],
+                    "precision_denominator": cfg.precision_denominator,
+                    "ndcg_at_k": km["ndcg"],
+                    "hit_rate_at_k": km["hit_rate"],
+                    "catalog_coverage_at_k": km["catalog_coverage"],
+                    "abstention_rate": suite["abstention_rate"],
+                    "zero_positive_share": suite["zero_positive_share"],
+                }
+            )
+
+        if model_id == "b2_logistic_ovr":
+            # Also exercise unlabeled future scoring (latest snapshot -> next unlabeled month)
+            unlabeled_ranked = score_cutoff_batch(
+                silver,
+                products,
+                model,
+                cutoff_month=unlabeled_cutoff_month,
+                calibrator=calibrator,
+                k=cfg.top_k,
+                run_id=f"{run_id}_unlabeled",
+                model_version=f"{model_id}_v1",
+                data_version=data_version,
+            )
+            write_idempotent_slice(
+                unlabeled_ranked,
+                out / "unlabeled_scores",
+                partition_key=f"{run_id}_{model_id}_{unlabeled_cutoff_month + 1}",
+                key_cols=["run_id", "customer_id", "cutoff_month", "product_id"],
+            )
+            sample_cids = sorted(ranked_eval["customer_id"].astype(str).unique())[:10]
+            demo_ranked = ranked_eval.loc[ranked_eval["customer_id"].astype(str).isin(sample_cids)].copy()
 
     bootstrap_ci = paired_bootstrap_ci(
         actual,
         preds_by_model["b0_popularity"],
-        preds_by_model["b2_logistic"],
+        preds_by_model["b2_logistic_ovr"],
         lambda a, p: apk(a, p, 7),
         n_resamples=500,
         seed=cfg.seed,
+    )
+
+    fact_ranking_df = pd.DataFrame(fact_ranking_rows)
+    fact_product_df = pd.concat(fact_product_frames, ignore_index=True)
+    fact_monitoring_df = pd.concat(fact_monitoring_frames, ignore_index=True)
+
+    export_powerbi_star_schema(
+        out / "powerbi",
+        products=products,
+        models_meta=models_meta,
+        fact_ranking=fact_ranking_df,
+        fact_product=fact_product_df,
+        fact_monitoring=fact_monitoring_df,
+        synthetic_demo_rows=demo_ranked,
+        is_synthetic_catalog=True,
     )
 
     (out / "metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -286,7 +366,7 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
             {
                 "data_kind": DATA_KIND_SYNTHETIC,
                 "model_a": "b0_popularity",
-                "model_b": "b2_logistic",
+                "model_b": "b2_logistic_ovr",
                 "metric": "map_at_7",
                 **bootstrap_ci,
             },
@@ -294,7 +374,7 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
         ),
         encoding="utf-8",
     )
-    pd.DataFrame(eval_rows).to_csv(out / "evaluation_by_month.csv", index=False, encoding="utf-8")
+    fact_ranking_df.to_csv(out / "evaluation_by_month.csv", index=False, encoding="utf-8")
     attrition_df.to_csv(out / "attrition_report.csv", index=False, encoding="utf-8")
     pd.concat(budget_frames, ignore_index=True).to_csv(
         out / "contact_budget_simulation.csv", index=False, encoding="utf-8"
@@ -306,7 +386,7 @@ def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:
         "data_kind": DATA_KIND_SYNTHETIC,
         "execution_engine": EXECUTION_ENGINE_LOCAL,
         "data_version": data_version,
-        "feature_version": FEATURE_VERSION_E1,
+        "feature_version": FEATURE_VERSION_E3,
         "seed": cfg.seed,
         "ingest_audit": ingest_res.audit,
     }
