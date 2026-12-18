@@ -4,15 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "banking-crm-next-best-offer"
-version = "0.1.0"
-description = "Portfolio CRM next best offer; synthetic smoke starter"
+version = "0.2.0"
+description = "Portfolio CRM next best offer: contracts, temporal metrics, and modular pipeline"
 requires-python = ">=3.10"
-dependencies = ["numpy", "pandas", "scikit-learn"]
+dependencies = ["numpy", "pandas", "scikit-learn", "pyyaml"]
 
 [project.optional-dependencies]
-# Resolver e travar versões compatíveis com o Databricks Runtime antes do uso.
+# Resolver e travar versoes compativeis com o Databricks Runtime antes do uso (ver ADR-002).
 models = ["lightgbm", "xgboost", "shap", "mlflow"]
-spark = ["pyspark", "delta-spark"]
+spark = ["pyspark", "delta-spark", "pyarrow"]
+dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

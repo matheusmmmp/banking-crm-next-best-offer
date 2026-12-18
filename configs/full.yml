@@ -1,0 +1,24 @@
+profile: full
+data_kind: competition
+execution_engine: pyspark_delta
+protocol_path: configs/protocol.yml
+seed: 42
+top_k: 7
+precision_denominator: k
+sampling:
+  sample_by_customer_hash: false
+  sample_fraction: 1.0
+  hash_salt: "nbo_v1_full"
+  max_train_rows_cpu: 3000000
+  train_negative_downsample_rate: null
+paths:
+  raw_dir: data/raw
+  bronze_table: "${NBO_CATALOG}.${NBO_SCHEMA}.bronze_santander_raw"
+  silver_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_customer_snapshots"
+  quarantine_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_quarantine"
+  gold_prefix: "${NBO_CATALOG}.${NBO_SCHEMA}.gold"
+  output_dir: outputs/full
+data_quality:
+  max_quarantine_rate: 0.02
+  fail_on_duplicate_keys: true
+  fail_on_schema_mismatch: true
