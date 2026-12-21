@@ -10,7 +10,7 @@ import yaml
 
 
 VALID_PRECISION_DENOMINATORS = {"k", "returned"}
-VALID_PROFILES = {"local-smoke", "databricks-dev", "full"}
+VALID_PROFILES = {"local-smoke", "local-competition", "databricks-dev", "full"}
 
 
 @dataclass(frozen=True)

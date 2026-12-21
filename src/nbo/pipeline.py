@@ -23,6 +23,7 @@ import joblib
 import pandas as pd
 
 from .config import RunConfig, load_run_config
+from .competition import load_competition_snapshots
 from .contracts import (
     SANTANDER_PRODUCTS,
     build_product_candidates,
@@ -57,6 +58,7 @@ logger = get_logger("nbo.pipeline")
 
 PROFILE_CONFIG_MAP: dict[str, str] = {
     "local-smoke": "configs/smoke.yml",
+    "local-competition": "configs/local_competition.yml",
     "databricks-dev": "configs/dev.yml",
     "full": "configs/full.yml",
 }
@@ -119,33 +121,45 @@ def _resolve_split_months(cfg: RunConfig) -> dict[str, Any]:
     }
 
 
-def _load_local_smoke_tables(
+def _load_local_tables(
     cfg: RunConfig,
     *,
     upper_target_month: pd.Period,
     include_targets: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, list[str], str]:
-    """Generate deterministic local-smoke Silver/Gold tables bounded by upper_target_month."""
-    syn = cfg.raw.get("synthetic", {})
+    """Build Silver/Gold tables locally (synthetic smoke or sampled competition CSV), bounded by upper_target_month."""
     dq = cfg.raw.get("data_quality", {})
-    raw_snaps, products = generate_synthetic_snapshots(
-        seed=cfg.seed,
-        n_customers=int(syn.get("n_customers", 300)),
-        n_products=int(syn.get("n_products", 8)),
-        start_month=str(syn.get("start_month", "2015-01")),
-        n_months=int(syn.get("n_months", 8)),
-        gap_rate=float(syn.get("gap_rate", 0.05)),
-        dropout_rate=float(syn.get("dropout_rate", 0.05)),
-        null_state_rate=float(syn.get("null_state_rate", 0.02)),
-    )
-    digest = hashlib.sha256(raw_snaps.to_csv(index=False).encode("utf-8")).hexdigest()
-    data_version = f"synthetic_sha256:{digest[:16]}"
+    if cfg.profile == "local-competition":
+        sampling = cfg.raw.get("sampling", {})
+        paths = cfg.raw.get("paths", {})
+        raw_snaps, products, data_version = load_competition_snapshots(
+            _repo_root() / str(paths.get("raw_dir", "data/raw")),
+            sample_fraction=float(sampling.get("sample_fraction", 0.02)),
+            hash_salt=str(sampling.get("hash_salt", "nbo_v1_local")),
+            cache_dir=_repo_root() / str(paths.get("cache_dir", "outputs/cache")),
+        )
+        source_file = "data/raw/train_ver2.csv"
+    else:
+        syn = cfg.raw.get("synthetic", {})
+        raw_snaps, products = generate_synthetic_snapshots(
+            seed=cfg.seed,
+            n_customers=int(syn.get("n_customers", 300)),
+            n_products=int(syn.get("n_products", 8)),
+            start_month=str(syn.get("start_month", "2015-01")),
+            n_months=int(syn.get("n_months", 8)),
+            gap_rate=float(syn.get("gap_rate", 0.05)),
+            dropout_rate=float(syn.get("dropout_rate", 0.05)),
+            null_state_rate=float(syn.get("null_state_rate", 0.02)),
+        )
+        digest = hashlib.sha256(raw_snaps.to_csv(index=False).encode("utf-8")).hexdigest()
+        data_version = f"synthetic_sha256:{digest[:16]}"
+        source_file = "synthetic_in_memory"
 
     ingest_res = ingest_snapshots_local(
         raw_snaps,
         products,
-        run_id=f"smoke_{cfg.seed}",
-        source_file="synthetic_in_memory",
+        run_id=f"{cfg.profile}_{cfg.seed}",
+        source_file=source_file,
         data_version=data_version,
         max_quarantine_rate=float(dq.get("max_quarantine_rate", 0.05)),
         fail_on_duplicate_keys=bool(dq.get("fail_on_duplicate_keys", True)),
@@ -181,13 +195,13 @@ def run_train_stage(
             f"Immutable run directory {out_dir} already contains frozen/evaluated artifacts; "
             "use a fresh --out directory."
         )
-    if cfg.profile != "local-smoke":
+    if cfg.profile not in ("local-smoke", "local-competition"):
         raise NotImplementedError(
             "Competition profile training requires Spark/Delta Gold tables produced by E2 ingest+prepare."
         )
 
     splits = _resolve_split_months(cfg)
-    silver, features, candidates, targets, products, data_version = _load_local_smoke_tables(
+    silver, features, candidates, targets, products, data_version = _load_local_tables(
         cfg, upper_target_month=splits["calibration"], include_targets=True
     )
     assert targets is not None
@@ -379,7 +393,7 @@ def run_evaluate_stage(
     final_month: pd.Period = splits["final_test"]
     final_cutoff = final_month - 1
 
-    silver, features, candidates, targets, products, data_version = _load_local_smoke_tables(
+    silver, features, candidates, targets, products, data_version = _load_local_tables(
         cfg, upper_target_month=final_month, include_targets=True
     )
     assert targets is not None
@@ -632,7 +646,7 @@ def run_score_stage(
     scoring_target: pd.Period = splits["unlabeled_scoring"]
     scoring_cutoff = scoring_target - 1
 
-    silver, _, _, _, products, data_version = _load_local_smoke_tables(
+    silver, _, _, _, products, data_version = _load_local_tables(
         cfg, upper_target_month=scoring_target, include_targets=False
     )
     if data_version != frozen["data_version"]:
@@ -681,7 +695,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--profile",
         default="local-smoke",
-        choices=["local-smoke", "databricks-dev", "full"],
+        choices=["local-smoke", "local-competition", "databricks-dev", "full"],
     )
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
