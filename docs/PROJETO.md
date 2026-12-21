@@ -1,7 +1,7 @@
 # Projeto de engenharia — Banking CRM Next Best Offer
 
 ## Objetivo e escopo
-Dado histórico até o fechamento t, recomendar até 7 produtos ainda não possuídos, em ordem de probabilidade/score de nova aquisição em t+1. Validação offline de ranking (não campanha real). Portfolio independente para entrevista de Data Scientist II em CRM. Não usa dados do Bradesco. Base principal: Santander Product Recommendation (dados de competição, não representativos de clientes reais).
+Dado histórico até o fechamento t, recomendar até 7 produtos ainda não possuídos, em ordem de probabilidade/score de nova aquisição em t+1. Validação offline de ranking (não campanha real). Projeto independente de portfólio; não usa dados de nenhum banco real. Base principal: Santander Product Recommendation (dados de competição, não representativos de clientes reais).
 
 ## Arquitetura
 ```mermaid
@@ -37,7 +37,7 @@ flowchart TB
 - Dia 2: engenharia temporal, baseline, regressão logística, benchmark.
 - Dia 3: LightGBM/XGBoost, tuning temporal, calibração, MLflow.
 - Dia 4: avaliação final, SHAP, monitoramento, exports BI.
-- Dia 5: Power BI Desktop, revisão reprodutível e entrevista.
+- Dia 5: Power BI Desktop, revisão reprodutível e apresentação.
 Prazo condicional à disponibilidade de dados, acesso e cotas.
 
 ## Critérios mínimos de apresentação
