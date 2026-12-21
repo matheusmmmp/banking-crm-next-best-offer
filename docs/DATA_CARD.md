@@ -3,7 +3,7 @@
 ## 1. Identificação e Proveniência
 - **Benchmark alvo**: [Santander Product Recommendation (Kaggle)](https://www.kaggle.com/competitions/santander-product-recommendation/data).
 - **Status atual dos dados reais**: **NÃO BAIXADOS / BLOCKED** — exige aceite das regras da competição pelo proprietário da conta e armazenamento privado em `data/raw/` (gitignored). Nenhum CSV da competição é versionado ou redistribuído neste repositório.
-- **Aviso do organizador**: os registros da competição **não representam a base real de clientes do Santander Espanha** nem devem ser generalizados para clientes de qualquer outro banco (como o Bradesco).
+- **Aviso do organizador**: os registros da competição **não representam a base real de clientes do Santander Espanha** nem devem ser generalizados para clientes de nenhum outro banco.
 - **Dados sintéticos (`SYNTHETIC_SMOKE_ONLY`)**: usados exclusivamente para testes de infraestrutura, contratos e anti-leakage (`src/nbo/synthetic.py`: 300 clientes `SYN-0000`..`SYN-0299`, 8 produtos fictícios `P0`..`P7`, lacunas mensais, dropouts e estados `NULL` controlados por seed).
 
 ## 2. Granularidade, Schema e Contrato Temporal
