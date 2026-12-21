@@ -1,0 +1,18 @@
+profile: local-competition
+data_kind: COMPETITION_SANTANDER
+execution_engine: local_pandas_fallback
+protocol_path: configs/protocol.yml
+seed: 42
+top_k: 7
+precision_denominator: k
+sampling:
+  sample_by_customer_hash: true
+  sample_fraction: 0.02
+  hash_salt: "nbo_v1_local"
+paths:
+  raw_dir: data/raw
+  cache_dir: outputs/cache
+data_quality:
+  max_quarantine_rate: 0.02
+  fail_on_duplicate_keys: true
+  fail_on_schema_mismatch: true

@@ -9,21 +9,35 @@ Pipeline mensal de **Next Best Offer** bancário: a cada fechamento de mês $t$,
 | **Problema** | Quais produtos oferecer a cada cliente no próximo ciclo de campanha, com orçamento de contato limitado. |
 | **Saída** | Top-7 por cliente e mês, com score calibrado e desempate determinístico. |
 | **Métrica principal** | MAP@7 (clientes sem nova compra ficam no denominador). Também Recall/NDCG@K, PR-AUC, Brier, ECE e captura por orçamento de contato (1/5/10/20 % da base). |
-| **Modelos** | Popularidade (`B0`), popularidade por segmento (`B1`), regressão logística por produto (`B2`) e ablação só com posse (`B2_possession`). LightGBM (`C1`) e XGBoost (`C2`) estão implementados. |
+| **Modelos** | Popularidade (`B0`), popularidade por segmento (`B1`), regressão logística por produto (`B2`), ablação só com posse (`B2_possession`), LightGBM (`C1`) e XGBoost (`C2`). |
+| **Resultado** | No teste de 2016-05, logística e XGBoost ficam 27 % a 30 % acima da popularidade em MAP@7 (amostra de 2 % dos clientes; detalhes abaixo). |
 | **Validação** | Temporal: treino até 2016-01, validação expansiva em 2016-02/03, calibração em 2016-04, teste final em 2016-05 aberto uma vez só. |
 | **O que não mede** | Efeito causal da oferta nem ROI. Isso exige experimento com grupo controle (ver *Limitações*). |
 
-## Estado atual
+## Resultados no Santander (amostra de 2 % dos clientes)
 
-> **Os resultados abaixo são de dados sintéticos de teste, não do Santander.** O pipeline completo roda ponta a ponta em dados sintéticos e no CI; a execução no dataset real é a próxima etapa ([docs/STATUS.md](docs/STATUS.md)).
+Run `real_20261221`: perfil `local-competition`, amostra fixa por hash de 19.371 clientes (histórico completo de cada um, 17 meses), seed 42, commit `27619c0`. Teste final em 2016-05 aberto uma única vez, depois do congelamento dos modelos. Os artefatos ficam em `outputs/` (não versionado) e se reproduzem com os comandos de *Como rodar*.
 
-| Modelo (dados sintéticos, 270 clientes-mês) | MAP@7 | PR-AUC | Brier (calibrado) |
+| Modelo | MAP@7 validação (média 2016-02/03) | MAP@7 teste 2016-05 | Ganho sobre `B0` no teste (IC 95 % bootstrap pareado) |
 |---|---:|---:|---:|
-| `B0` popularidade | 0,191 | 0,118 | 0,074 |
-| `B1` popularidade por segmento | 0,189 | 0,123 | 0,074 |
-| `B2` logística por produto | 0,174 | 0,107 | 0,075 |
+| `B0` popularidade | 0,0235 | 0,0191 | — |
+| `B1` popularidade por segmento | 0,0263 | 0,0215 | +0,0024 [0,0018; 0,0029] |
+| `B2` logística por produto | 0,0288 | **0,0248** | +0,0058 [0,0049; 0,0067] |
+| `B2_possession` (só posse/recência) | 0,0285 | 0,0236 | +0,0046 [0,0038; 0,0055] |
+| `C1` LightGBM | 0,0240 | 0,0207 | +0,0016 [0,0006; 0,0024] |
+| `C2` XGBoost (escolhido na validação) | **0,0291** | 0,0242 | +0,0051 [0,0042; 0,0060] |
 
-`B0` vencer aqui é o esperado: no gerador sintético ([src/nbo/synthetic.py](src/nbo/synthetic.py)) a chance de compra é a taxa base do produto multiplicada por um fator do cliente, então a melhor ordem dentro de cada cliente é exatamente a popularidade. Esses dados testam contratos e infraestrutura, não comparam modelos.
+O teste tem 18.777 clientes observáveis; só 545 (2,9 %) compraram algum produto novo em 2016-05, por isso os valores absolutos de MAP@7 são baixos (clientes sem compra contam como zero).
+
+**Leitura:**
+- Modelos comportamentais superam a popularidade em cerca de 27 % a 30 % de MAP@7, com intervalos que não incluem zero.
+- `C2` foi escolhido na validação, como manda o protocolo; no teste, `B2` ficou 0,0007 acima, diferença menor que a largura dos intervalos. Na prática, uma logística por produto empata com o XGBoost: é o candidato mais simples para operar.
+- A ablação mostra que as janelas de 1/3/6 meses e a coocorrência somam pouco (+0,0012) sobre posse e recência.
+- `C1` (LightGBM) ficou abaixo de `C2` com as mesmas features e os mesmos hiperparâmetros fixos (100 árvores, profundidade 5, sem tuning). A causa não foi investigada.
+
+**Orçamento de contato (não causal).** Uma oferta por cliente, com o modelo `C2`: contatando os 10 % de clientes de maior score, a oferta principal teria sido contratada em 16,1 % dos casos (303 de 1.877), contra 2,2 % na base toda — 7,4 vezes o acaso. Isso mede ordenação de propensão; não diz quantas dessas compras a oferta causaria (ver *Limitações*).
+
+Testes de contrato e infraestrutura continuam rodando sobre dados sintéticos (`python scripts/run_pipeline.py`), cujo gerador não tem sinal além da popularidade; essas métricas não servem para comparar modelos.
 
 ## Decisões que importam em CRM
 
@@ -38,6 +52,8 @@ Pipeline mensal de **Next Best Offer** bancário: a cada fechamento de mês $t$,
 
 - Propensão alta não é efeito da oferta: muitos clientes comprariam sem contato. Para medir ganho real seria preciso um teste A/B randomizado por cliente, com grupo de controle, limite de contatos e análise por intenção de tratar.
 - O benchmark não tem margem, custo de canal, elegibilidade de crédito, suitability nem consentimento — itens obrigatórios antes de qualquer uso real.
+- Resultados em amostra de 2 % dos clientes, rodada em pandas local; o caminho Spark/Delta para a base completa está escrito, mas não foi executado.
+- Hiperparâmetros dos modelos de árvore são fixos; não houve tuning.
 - Databricks e Power BI estão especificados (YAML, DAX, modelo estrela), mas não foram executados em workspace nem em `.pbix`.
 
 ## Como rodar
@@ -49,7 +65,7 @@ git clone https://github.com/matheusmmmp/banking-crm-next-best-offer.git
 cd banking-crm-next-best-offer
 python -m pip install -e .
 python scripts/run_pipeline.py              # ponta a ponta em dados sintéticos
-python -m unittest discover -s tests -v     # 38 testes (2 de Spark são opcionais)
+python -m unittest discover -s tests -v     # 40 testes (2 de Spark são opcionais)
 ```
 
 Modelos de árvore, SHAP e MLflow: `python -m pip install -e ".[models]"` e
@@ -59,6 +75,14 @@ Modelos de árvore, SHAP e MLflow: `python -m pip install -e ".[models]"` e
 
 ```bash
 python scripts/generate_manifest.py --raw-dir data/raw --out data/raw/manifest.json
+```
+
+Treino, teste final (abre uma única vez) e scoring locais sobre a amostra:
+
+```bash
+nbo train    --profile local-competition --out outputs/real_run --models B0,B1,B2,B2_possession,C1,C2
+nbo evaluate --profile local-competition --out outputs/real_run --open-final-test
+nbo score    --profile local-competition --out outputs/real_run
 ```
 
 Para Spark/Delta ou Databricks: `python -m pip install -e ".[spark]"`, perfis em [configs/](configs/) e bundle em [databricks.yml](databricks.yml) (compatibilidade em [ADR-002](docs/ADRs/ADR-002-runtime-and-profiles.md)).
