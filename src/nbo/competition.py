@@ -15,18 +15,25 @@ import pandas as pd
 
 from .contracts import SANTANDER_PRODUCTS
 from .ingest import compute_file_sha256, customer_hash_mask
+from . import storage
 
 DATA_KIND_COMPETITION = "COMPETITION_SANTANDER"
 TRAIN_FILE = "train_ver2.csv"
 _KEY_COLS = ["fecha_dato", "ncodpers"]
 
 
-def _train_sha256(raw_dir: Path) -> str:
+def competition_data_version(train_sha256: str, sample_fraction: float, hash_salt: str) -> str:
+    """Data version shared by the pandas and Spark paths (same file + same sample)."""
+    return f"santander_sha256:{train_sha256[:16]}|sample:{sample_fraction}:{hash_salt}"
+
+
+def train_sha256(raw_dir: Path | str) -> str:
     """Prefer the SHA-256 recorded in the manifest; hash the file only if absent."""
-    train_path = raw_dir / TRAIN_FILE
-    manifest_path = raw_dir / "manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_dir = str(raw_dir)
+    train_path = storage.join(raw_dir, TRAIN_FILE)
+    manifest_path = storage.join(raw_dir, "manifest.json")
+    if storage.exists(manifest_path):
+        manifest = json.loads(storage.read_text(manifest_path))
         for entry in manifest.get("files", []):
             name = Path(str(entry.get("file_name", entry.get("path", "")))).name
             if name == TRAIN_FILE and entry.get("sha256"):
@@ -43,16 +50,16 @@ def load_competition_snapshots(
     chunksize: int = 1_000_000,
 ) -> tuple[pd.DataFrame, list[str], str]:
     """Return (raw snapshots with customer_id/month/products, products, data_version)."""
-    raw_dir = Path(raw_dir)
-    train_path = raw_dir / TRAIN_FILE
-    if not train_path.exists():
+    raw_dir = str(raw_dir)
+    train_path = storage.join(raw_dir, TRAIN_FILE)
+    if not storage.exists(train_path):
         raise FileNotFoundError(
             f"{train_path} not found. Accept the competition rules on Kaggle and place the CSVs in {raw_dir}."
         )
 
     products = list(SANTANDER_PRODUCTS)
-    train_sha = _train_sha256(raw_dir)
-    data_version = f"santander_sha256:{train_sha[:16]}|sample:{sample_fraction}:{hash_salt}"
+    train_sha = train_sha256(raw_dir)
+    data_version = competition_data_version(train_sha, sample_fraction, hash_salt)
     cache_key = hashlib.sha256(data_version.encode("utf-8")).hexdigest()[:16]
 
     cache_path: Path | None = None
@@ -65,14 +72,15 @@ def load_competition_snapshots(
     dtypes = {"fecha_dato": "string", "ncodpers": "int64", **{p: "float32" for p in products}}
     kept_ids: dict[int, bool] = {}
     parts: list[pd.DataFrame] = []
-    for chunk in pd.read_csv(train_path, usecols=usecols, dtype=dtypes, chunksize=chunksize):
-        new_ids = pd.Series(chunk["ncodpers"].unique())
-        new_ids = new_ids[~new_ids.isin(kept_ids.keys())]
-        if not new_ids.empty:
-            mask = customer_hash_mask(new_ids.astype(str), sample_fraction, salt=hash_salt)
-            kept_ids.update(zip(new_ids.tolist(), mask.tolist()))
-        keep = chunk["ncodpers"].map(kept_ids).astype(bool)
-        parts.append(chunk.loc[keep])
+    with storage.open_binary(train_path) as handle:
+        for chunk in pd.read_csv(handle, usecols=usecols, dtype=dtypes, chunksize=chunksize):
+            new_ids = pd.Series(chunk["ncodpers"].unique())
+            new_ids = new_ids[~new_ids.isin(kept_ids.keys())]
+            if not new_ids.empty:
+                mask = customer_hash_mask(new_ids.astype(str), sample_fraction, salt=hash_salt)
+                kept_ids.update(zip(new_ids.tolist(), mask.tolist()))
+            keep = chunk["ncodpers"].map(kept_ids).astype(bool)
+            parts.append(chunk.loc[keep])
 
     raw = pd.concat(parts, ignore_index=True)
     raw = raw.rename(columns={"ncodpers": "customer_id", "fecha_dato": "month"})

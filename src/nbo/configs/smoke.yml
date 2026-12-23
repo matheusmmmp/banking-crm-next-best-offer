@@ -1,7 +1,7 @@
 profile: local-smoke
 data_kind: SYNTHETIC_SMOKE_ONLY
 execution_engine: local_pandas_fallback
-protocol_path: configs/protocol.yml
+protocol_path: protocol.yml
 seed: 42
 top_k: 7
 precision_denominator: k

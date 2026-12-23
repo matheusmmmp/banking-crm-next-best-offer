@@ -1,10 +1,11 @@
-# Databricks Jobs definition (DAB) — STATUS: NOT EXECUTED.
-# Safeguards: no cron schedule, no automatic final-test opening, no automatic model promotion.
+# Databricks Jobs (DAB) — serverless, python_wheel_task calling the same `nbo` CLI used locally.
+# Safeguards: no cron schedule; the sealed 2016-05 test is never opened by a job
+# (`nbo evaluate --open-final-test` is a manual, reviewed step); registration sets no alias.
 
 resources:
   jobs:
-    nbo_ingest_and_train:
-      name: nbo-ingest-and-train-freeze
+    nbo_ingest_prepare_train:
+      name: nbo-ingest-prepare-train-freeze
       max_concurrent_runs: 1
       environments: &nbo_env
         - environment_key: default
@@ -12,45 +13,83 @@ resources:
             environment_version: "2"
             dependencies:
               - ../dist/*.whl
-              - lightgbm
-              - xgboost
-              - shap
+              # Pinned to the environment of run real_20261221 (frozen.json -> environment).
+              - numpy==2.2.2
+              - pandas==2.2.3
+              - scikit-learn==1.6.1
+              - lightgbm==4.7.0
+              - xgboost==3.4.1
+              - shap==0.54.1
               - mlflow
       tasks:
         - task_key: ingest
           environment_key: default
           python_wheel_task:
-            package_name: banking-crm-next-best-offer
+            package_name: banking_crm_next_best_offer
             entry_point: nbo
             parameters:
               - ingest
               - --profile
-              - databricks-dev
+              - ${var.profile}
               - --source
-              - "${var.source_csv}"
-              - --out
-              - "${var.output_root}"
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/raw/train_ver2.csv
               - --authorized-source
+              - --out
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+              - --env
+              - NBO_CATALOG=${var.catalog}
+              - --env
+              - NBO_SCHEMA=${var.schema}
+              - --env
+              - NBO_VOLUME=${var.volume}
               - --commit
-              - "${var.git_commit}"
-        - task_key: train_freeze
+              - ${var.git_commit}
+        - task_key: prepare
           depends_on:
             - task_key: ingest
           environment_key: default
           python_wheel_task:
-            package_name: banking-crm-next-best-offer
+            package_name: banking_crm_next_best_offer
+            entry_point: nbo
+            parameters:
+              - prepare
+              - --profile
+              - ${var.profile}
+              - --out
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+              - --env
+              - NBO_CATALOG=${var.catalog}
+              - --env
+              - NBO_SCHEMA=${var.schema}
+              - --env
+              - NBO_VOLUME=${var.volume}
+              - --commit
+              - ${var.git_commit}
+        - task_key: train_freeze
+          depends_on:
+            - task_key: prepare
+          environment_key: default
+          python_wheel_task:
+            package_name: banking_crm_next_best_offer
             entry_point: nbo
             parameters:
               - train
               - --profile
-              - databricks-dev
+              - ${var.profile}
               - --out
-              - "${var.output_root}"
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
               - --models
               - B0,B1,B2,B2_possession,C1,C2
               - --tracking
+              - --register
+              - --env
+              - NBO_CATALOG=${var.catalog}
+              - --env
+              - NBO_SCHEMA=${var.schema}
+              - --env
+              - NBO_VOLUME=${var.volume}
               - --commit
-              - "${var.git_commit}"
+              - ${var.git_commit}
 
     nbo_batch_score:
       name: nbo-monthly-batch-score
@@ -60,13 +99,19 @@ resources:
         - task_key: score
           environment_key: default
           python_wheel_task:
-            package_name: banking-crm-next-best-offer
+            package_name: banking_crm_next_best_offer
             entry_point: nbo
             parameters:
               - score
               - --profile
-              - databricks-dev
+              - ${var.profile}
               - --out
-              - "${var.output_root}"
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+              - --env
+              - NBO_CATALOG=${var.catalog}
+              - --env
+              - NBO_SCHEMA=${var.schema}
+              - --env
+              - NBO_VOLUME=${var.volume}
               - --commit
-              - "${var.git_commit}"
+              - ${var.git_commit}

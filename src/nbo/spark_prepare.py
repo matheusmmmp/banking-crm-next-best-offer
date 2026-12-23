@@ -85,10 +85,12 @@ def validate_silver_spark(bronze_df: Any, products: Sequence[str]) -> tuple[Any,
         F.coalesce(valid & (F.col("duplicate_count") == F.lit(1)), F.lit(False)),
     )
 
+    lineage = [F.col("source_row")] if "source_row" in bronze_df.columns else []
     silver = work.filter(F.col("quality_ok")).select(
         "customer_id",
         F.col("as_of_month").alias("month"),
         *[F.col(f"{p}__typed").alias(p) for p in products],
+        *lineage,
     )
     quarantine = work.filter(~F.col("quality_ok"))
     return silver, quarantine
@@ -98,18 +100,100 @@ def sample_customers_spark(
     silver_df: Any,
     *,
     fraction: float,
-    seed: int = 42,
+    salt: str,
 ) -> Any:
-    """Deterministic customer-level hash sampling BEFORE unpivot/long operations."""
+    """Deterministic customer-level hash sampling BEFORE unpivot/long operations.
+
+    Same rule as the pandas sampler (:func:`nbo.ingest.customer_hash_mask`):
+    ``int(sha256(f"{salt}:{customer_id}")[:8], 16) % 10_000 < int(fraction * 10_000)``,
+    so local and Databricks runs keep exactly the same customers.
+    """
     from pyspark.sql import functions as F
+
+    from .ingest import HASH_BUCKETS, sample_threshold
 
     if not (0.0 < fraction <= 1.0):
         raise ValueError(f"fraction must be in (0, 1], got {fraction}")
     if fraction == 1.0:
         return silver_df
-    threshold = max(1, int(round(fraction * 10_000)))
-    bucket = F.pmod(F.xxhash64(F.col("customer_id"), F.lit(int(seed))), F.lit(10_000))
-    return silver_df.filter(bucket < F.lit(threshold))
+    digest = F.sha2(F.concat(F.lit(f"{salt}:"), F.col("customer_id").cast("string")), 256)
+    bucket = F.pmod(F.conv(F.substring(digest, 1, 8), 16, 10).cast("long"), F.lit(HASH_BUCKETS))
+    return silver_df.filter(bucket < F.lit(sample_threshold(fraction)))
+
+
+def read_bronze_csv(
+    spark: Any,
+    source: str,
+    *,
+    file_sha256: str,
+    run_id: str,
+) -> Any:
+    """Read the raw CSV as strings (no inference) and add Bronze lineage columns."""
+    from pyspark.sql import functions as F
+
+    raw = spark.read.option("header", True).option("inferSchema", False).csv(str(source))
+    return (
+        raw.withColumn("source_file", F.lit(str(source).replace("\\", "/").rsplit("/", 1)[-1]))
+        .withColumn("source_sha256", F.lit(file_sha256))
+        .withColumn("ingest_ts", F.current_timestamp())
+        .withColumn("ingest_run_id", F.lit(run_id))
+        # File order (partitions are read in order): lets the collected sample keep the
+        # CSV row order of the pandas loader, so both engines feed identical frames.
+        .withColumn("source_row", F.monotonically_increasing_id())
+    )
+
+
+def is_path_target(target: str) -> bool:
+    """Delta path (local, Volume or URL) rather than a Unity Catalog / metastore table name."""
+    t = str(target)
+    return (
+        "://" in t
+        or t.startswith(("/", "./", "../", "\\"))
+        or (len(t) > 2 and t[1] == ":" and t[2] in "/\\")
+    )
+
+
+def _delta_exists(spark: Any, target: str) -> bool:
+    if is_path_target(target):
+        try:
+            spark.read.format("delta").load(str(target)).limit(0).collect()
+            return True
+        except Exception:  # noqa: BLE001 - Spark raises AnalysisException subclasses
+            return False
+    return bool(spark.catalog.tableExists(target))
+
+
+def read_delta(spark: Any, target: str) -> Any:
+    """Read a Delta table by name or by path."""
+    if is_path_target(target):
+        return spark.read.format("delta").load(str(target))
+    return spark.read.table(target)
+
+
+def write_delta_slice(
+    spark_df: Any,
+    target: str,
+    *,
+    slice_column: str,
+    slice_value: str,
+) -> None:
+    """Idempotent Delta write of one slice (``slice_column == slice_value``).
+
+    First write creates the table; later writes use ``replaceWhere`` so re-running the
+    same file or sample replaces its rows without duplicating keys or touching others.
+    """
+    from pyspark.sql import functions as F
+
+    df = spark_df.withColumn(slice_column, F.lit(slice_value)) if slice_column not in spark_df.columns else spark_df
+    writer = df.write.format("delta").option("overwriteSchema", "false")
+    if _delta_exists(df.sparkSession, target):
+        writer = writer.mode("overwrite").option("replaceWhere", f"{slice_column} = '{slice_value}'")
+    else:
+        writer = writer.mode("overwrite")
+    if is_path_target(target):
+        writer.save(str(target))
+    else:
+        writer.saveAsTable(target)
 
 
 def build_gold_spark(
@@ -305,6 +389,7 @@ def bounded_to_pandas(
     *,
     max_rows: int = 1_500_000,
     max_bytes: int = 512 * 1024 * 1024,
+    bytes_per_cell: int = 64,
 ) -> pd.DataFrame:
     """Safely collect a Spark DataFrame to pandas only within strict row & memory budgets."""
     n_rows = int(spark_df.limit(max_rows + 1).count())
@@ -312,7 +397,7 @@ def bounded_to_pandas(
         raise MemoryError(
             f"Collection budget exceeded: rows > {max_rows}. Reduce customer hash sample fraction."
         )
-    estimated_bytes = n_rows * len(spark_df.columns) * 64
+    estimated_bytes = n_rows * len(spark_df.columns) * bytes_per_cell
     if estimated_bytes > max_bytes:
         raise MemoryError(
             f"Estimated collection memory ({estimated_bytes} bytes) exceeds budget ({max_bytes} bytes)."

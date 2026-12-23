@@ -141,7 +141,7 @@ class BaselinesCalibrationAndSplitsTests(unittest.TestCase):
         self.assertTrue((ranked["rank"] <= 3).all())
 
     def test_protocol_splits_expanding_folds_and_sealed_test_guard(self) -> None:
-        protocol = load_protocol(REPO_ROOT / "configs" / "protocol.yml")
+        protocol = load_protocol(REPO_ROOT / "src" / "nbo" / "configs" / "protocol.yml")
         months = pd.Series(["2015-12", "2016-01", "2016-02", "2016-03", "2016-04", "2016-05", "2016-06"])
         splits = assign_protocol_split(months, protocol).tolist()
         self.assertEqual(

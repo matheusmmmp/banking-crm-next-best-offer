@@ -13,7 +13,7 @@
 - **Elegibilidade de benchmark vs elegibilidade comercial**: produto é candidato em $t$ se e somente se `state(c, p, t) == 0`. Não substitui elegibilidade creditícia, suitability, consentimento ou compliance real.
 - **Qualidade (Quarantine)**: chaves nulas/duplicadas, datas inválidas ou indicadores fora de `{0, 1, NULL}` vão para quarentena com fail-fast (`DataQualityError`) acima de `max_quarantine_rate`.
 
-## 3. Protocolo Temporal Pré-Registrado (`configs/protocol.yml`)
+## 3. Protocolo Temporal Pré-Registrado (`src/nbo/configs/protocol.yml`)
 - **Treino**: `target_month` de `2015-02` a `2016-01`
 - **Validação expansiva**: `2016-02` e `2016-03`
 - **Calibração isolada**: `2016-04` (população natural)

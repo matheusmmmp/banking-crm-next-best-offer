@@ -54,7 +54,7 @@ Testes de contrato e infraestrutura continuam rodando sobre dados sintéticos (`
 - O benchmark não tem margem, custo de canal, elegibilidade de crédito, suitability nem consentimento — itens obrigatórios antes de qualquer uso real.
 - Resultados em amostra de 2 % dos clientes, rodada em pandas local; o caminho Spark/Delta para a base completa está escrito, mas não foi executado.
 - Hiperparâmetros dos modelos de árvore são fixos; não houve tuning.
-- Databricks e Power BI estão especificados (YAML, DAX, modelo estrela), mas não foram executados em workspace nem em `.pbix`.
+- Databricks e Power BI estão especificados (bundle, DAX, modelo estrela), mas não foram executados em workspace nem em `.pbix`.
 
 ## Como rodar
 
@@ -65,7 +65,7 @@ git clone https://github.com/matheusmmmp/banking-crm-next-best-offer.git
 cd banking-crm-next-best-offer
 python -m pip install -e .
 python scripts/run_pipeline.py              # ponta a ponta em dados sintéticos
-python -m unittest discover -s tests -v     # 40 testes (2 de Spark são opcionais)
+python -m unittest discover -s tests -v     # testes de Spark/Delta e MLflow só rodam com as dependências
 ```
 
 Modelos de árvore, SHAP e MLflow: `python -m pip install -e ".[models]"` e
@@ -85,7 +85,24 @@ nbo evaluate --profile local-competition --out outputs/real_run --open-final-tes
 nbo score    --profile local-competition --out outputs/real_run
 ```
 
-Para Spark/Delta ou Databricks: `python -m pip install -e ".[spark]"`, perfis em [configs/](configs/) e bundle em [databricks.yml](databricks.yml) (compatibilidade em [ADR-002](docs/ADRs/ADR-002-runtime-and-profiles.md)).
+### Databricks e nuvem
+
+O mesmo CLI roda em Databricks ([ADR-004](docs/ADRs/ADR-004-portabilidade-databricks-cloud.md)). Os perfis ficam dentro do pacote ([src/nbo/configs/](src/nbo/configs/)), e `--out` aceita pasta local, Volume do Unity Catalog (`/Volumes/...`) ou URL fsspec (`abfss://`, `s3://`, `gs://`; extra `[cloud]`).
+
+| Etapa | Local (pandas) | Databricks / Spark (`databricks-repro`, `databricks-dev`) |
+|---|---|---|
+| `ingest` | manifesto SHA-256 | Bronze → Silver + Quarentena em Delta, idempotente por arquivo |
+| `prepare` | — (Gold em memória) | Gold point-in-time em Delta, idempotente por versão de dados |
+| `train` / `score` | CSV amostrado | Silver amostrada (mesmo hash e mesma `data_version` do pandas) |
+| `--tracking --register` | MLflow com SQLite na pasta da run | MLflow do workspace, modelo em `catalog.schema.nbo_ranker`, sem alias |
+
+```bash
+python -m pip install -e ".[spark,models]"
+databricks bundle deploy -t dev --var git_commit=$(git rev-parse HEAD)
+databricks bundle run nbo_ingest_prepare_train -t dev
+```
+
+O CSV autorizado e o `manifest.json` vão em `/Volumes/<catalog>/<schema>/nbo/raw/`. O perfil `databricks-repro` usa a mesma amostra de 2 % da run `real_20261221`; o job não abre o teste de 2016-05. Até 23/12/2026 o bundle não foi validado nem implantado num workspace, e o caminho Spark/Delta não foi executado: os testes dele estão no job `spark-delta` do CI (Linux), porque Spark local no Windows exige `winutils.exe`.
 
 ## Estrutura
 
@@ -104,8 +121,12 @@ src/nbo/
 ├── monitoring.py     # PSI, drift de nulos, cobertura
 ├── explain.py        # SHAP
 ├── export.py         # export Power BI em estrela
-└── pipeline.py       # CLI `nbo`
-configs/  sql/  powerbi/  scripts/  tests/  docs/
+├── pipeline.py       # CLI `nbo`
+├── storage.py        # local, /Volumes ou fsspec (abfss/s3/gs)
+├── spark_stages.py   # ingest/prepare em Delta e coleta da Silver
+├── tracking.py       # ambiente da run, MLflow pyfunc e registro
+└── configs/          # perfis e protocolo (vão no wheel)
+sql/  powerbi/  scripts/  tests/  docs/
 ```
 
-Documentação: [STATUS](docs/STATUS.md) · [Model Card](docs/MODEL_CARD.md) · [Data Card](docs/DATA_CARD.md) · [Runbook](docs/runbook.md) · ADRs [001](docs/ADRs/ADR-001-temporal-contract-and-splits.md), [002](docs/ADRs/ADR-002-runtime-and-profiles.md), [003](docs/ADRs/ADR-003-medallion-and-gold-schemas.md) · [Power BI](powerbi/model.md)
+Documentação: [STATUS](docs/STATUS.md) · [Model Card](docs/MODEL_CARD.md) · [Data Card](docs/DATA_CARD.md) · [Runbook](docs/runbook.md) · ADRs [001](docs/ADRs/ADR-001-temporal-contract-and-splits.md), [002](docs/ADRs/ADR-002-runtime-and-profiles.md), [003](docs/ADRs/ADR-003-medallion-and-gold-schemas.md), [004](docs/ADRs/ADR-004-portabilidade-databricks-cloud.md) · [Power BI](powerbi/model.md)

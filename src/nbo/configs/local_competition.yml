@@ -1,7 +1,7 @@
 profile: local-competition
 data_kind: COMPETITION_SANTANDER
 execution_engine: local_pandas_fallback
-protocol_path: configs/protocol.yml
+protocol_path: protocol.yml
 seed: 42
 top_k: 7
 precision_denominator: k
@@ -12,6 +12,7 @@ sampling:
 paths:
   raw_dir: data/raw
   cache_dir: outputs/cache
+  runs_root: outputs
 data_quality:
   max_quarantine_rate: 0.02
   fail_on_duplicate_keys: true

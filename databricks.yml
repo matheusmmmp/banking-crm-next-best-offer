@@ -1,6 +1,7 @@
-# Databricks Declarative Automation Bundle (DAB) — Banking CRM NBO
-# STATUS: NOT EXECUTED (requires authenticated Databricks workspace & CLI validation).
-# Zero paid resources provisioned by default; no schedules; no automatic promotion.
+# Databricks Asset Bundle — Banking CRM NBO
+# STATUS: `databricks bundle validate` / deploy NOT RUN yet (needs a workspace).
+# Zero paid resources by default: serverless jobs, no schedules, no automatic
+# final-test opening, no automatic model promotion (alias `champion` is manual).
 
 bundle:
   name: banking-crm-next-best-offer
@@ -15,12 +16,24 @@ artifacts:
     build: python -m pip wheel --no-deps --wheel-dir dist .
 
 variables:
-  source_csv:
-    description: Private UC Volume path to authorized Kaggle train_ver2.csv
-  output_root:
-    description: Private UC Volume output directory per immutable run_id
+  catalog:
+    description: Unity Catalog catalog (Free Edition default catalog is `workspace`)
+    default: workspace
+  schema:
+    description: Schema for Bronze/Silver/Gold tables and the registered model
+    default: nbo
+  volume:
+    description: Volume holding raw/ (authorized Kaggle CSV + manifest.json) and runs/
+    default: nbo
+  profile:
+    description: Spark profile (databricks-repro reproduces the 2 % sample of run real_20261221)
+    default: databricks-repro
+  run_id:
+    description: Immutable run directory name under /Volumes/<catalog>/<schema>/<volume>/runs/
+    default: dbx_repro_001
   git_commit:
-    description: Frozen Git SHA matching the built wheel artifact
+    description: Git SHA of the built wheel (CI passes github.sha)
+    default: unknown
 
 targets:
   dev:

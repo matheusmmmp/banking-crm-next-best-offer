@@ -1,7 +1,7 @@
 profile: full
-data_kind: competition
+data_kind: COMPETITION_SANTANDER
 execution_engine: pyspark_delta
-protocol_path: configs/protocol.yml
+protocol_path: protocol.yml
 seed: 42
 top_k: 7
 precision_denominator: k
@@ -11,13 +11,20 @@ sampling:
   hash_salt: "nbo_v1_full"
   max_train_rows_cpu: 3000000
   train_negative_downsample_rate: null
+  max_collect_rows: 14000000
+# Storage: Unity Catalog Volume (POSIX path on Databricks) or any fsspec URL
+# (abfss://, s3://, gs://). Tables: Unity Catalog names, or Delta paths for local Spark.
 paths:
-  raw_dir: data/raw
+  raw_dir: "/Volumes/${NBO_CATALOG}/${NBO_SCHEMA}/${NBO_VOLUME:-nbo}/raw"
+  runs_root: "/Volumes/${NBO_CATALOG}/${NBO_SCHEMA}/${NBO_VOLUME:-nbo}/runs"
   bronze_table: "${NBO_CATALOG}.${NBO_SCHEMA}.bronze_santander_raw"
   silver_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_customer_snapshots"
   quarantine_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_quarantine"
   gold_prefix: "${NBO_CATALOG}.${NBO_SCHEMA}.gold"
   output_dir: outputs/full
+mlflow:
+  experiment: "${NBO_MLFLOW_EXPERIMENT:-/Shared/banking-crm-nbo}"
+  registered_model: "${NBO_CATALOG}.${NBO_SCHEMA}.nbo_ranker"
 data_quality:
   max_quarantine_rate: 0.02
   fail_on_duplicate_keys: true
