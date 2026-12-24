@@ -2,7 +2,7 @@
 
 ## 1. Identificação e Proveniência
 - **Benchmark alvo**: [Santander Product Recommendation (Kaggle)](https://www.kaggle.com/competitions/santander-product-recommendation/data).
-- **Status atual dos dados reais**: **NÃO BAIXADOS / BLOCKED** — exige aceite das regras da competição pelo proprietário da conta e armazenamento privado em `data/raw/` (gitignored). Nenhum CSV da competição é versionado ou redistribuído neste repositório.
+- **Status atual dos dados reais**: baixados em 21/12/2026 pelo proprietário da conta, após aceite das regras da competição, para `data/raw/` (gitignored); `train_ver2.csv` com SHA-256 `51f919f6cc7145b2…` no `manifest.json`. Em 24/12/2026 o mesmo arquivo foi copiado para um Volume privado do Unity Catalog (Databricks Free Edition) com o mesmo SHA-256. Nenhum CSV da competição é versionado ou redistribuído neste repositório.
 - **Aviso do organizador**: os registros da competição **não representam a base real de clientes do Santander Espanha** nem devem ser generalizados para clientes de nenhum outro banco.
 - **Dados sintéticos (`SYNTHETIC_SMOKE_ONLY`)**: usados exclusivamente para testes de infraestrutura, contratos e anti-leakage (`src/nbo/synthetic.py`: 300 clientes `SYN-0000`..`SYN-0299`, 8 produtos fictícios `P0`..`P7`, lacunas mensais, dropouts e estados `NULL` controlados por seed).
 

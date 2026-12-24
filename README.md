@@ -35,7 +35,7 @@ O teste tem 18.777 clientes observáveis; só 545 (2,9 %) compraram algum produt
 - A ablação mostra que as janelas de 1/3/6 meses e a coocorrência somam pouco (+0,0012) sobre posse e recência.
 - `C1` (LightGBM) ficou abaixo de `C2` com as mesmas features e os mesmos hiperparâmetros fixos (100 árvores, profundidade 5, sem tuning). A causa não foi investigada.
 
-**Orçamento de contato (não causal).** Uma oferta por cliente, com o modelo `C2`: contatando os 10 % de clientes de maior score, a oferta principal teria sido contratada em 16,1 % dos casos (303 de 1.877), contra 2,2 % na base toda — 7,4 vezes o acaso. Isso mede ordenação de propensão; não diz quantas dessas compras a oferta causaria (ver *Limitações*).
+**Orçamento de contato (não causal).** Uma oferta por cliente, com o modelo `C2`: contatando os 10 % de clientes de maior score, a oferta principal teria sido contratada em 16,1 % dos casos (303 de 1.877), contra 2,2 % (408 de 18.777) quando a oferta principal do `C2` é feita a todos os clientes — 7,4 vezes isso. Os 2,2 % são a taxa de acerto da 1ª oferta do `C2` na base toda, não a taxa de compra: 2,9 % dos clientes (545) compraram algum produto, mas nem sempre o da 1ª oferta. Isso mede ordenação de propensão; não diz quantas dessas compras a oferta causaria (ver *Limitações*).
 
 Testes de contrato e infraestrutura continuam rodando sobre dados sintéticos (`python scripts/run_pipeline.py`), cujo gerador não tem sinal além da popularidade; essas métricas não servem para comparar modelos.
 
@@ -43,9 +43,9 @@ Testes de contrato e infraestrutura continuam rodando sobre dados sintéticos (`
 
 - **Candidato ≠ alvo.** Quem é elegível no mês $t$ (produto ainda não possuído, só dados até $t$) é definido sem olhar $t+1$. Assim o scoring em produção usa a mesma regra da avaliação, e a perda de clientes entre $t$ e $t+1$ é reportada à parte em vez de enviesar a amostra.
 - **Lacuna não é zero.** Mês faltante ou produto nulo nunca vira "não possui": só meses consecutivos geram rótulo.
-- **Sem vazamento.** Janelas de 1/3/6 meses são de calendário; imputação, segmentos e coocorrência são ajustados só no treino de cada fold; um teste automatizado prova que acrescentar meses futuros não altera nenhuma feature ou score do passado.
+- **Sem vazamento.** Janelas de 1/3/6 meses são de calendário; imputação, segmentos e coocorrência são ajustados só no treino de cada fold; testes automatizados mostram que acrescentar meses futuros não altera os candidatos, as features nem as coortes do passado. Scores não entram nesse teste: são função das features e do modelo treinado só com o passado.
 - **Baselines primeiro.** Todo modelo é comparado com popularidade na mesma população e com IC bootstrap pareado por cliente.
-- **Probabilidade calibrada.** Calibração (Platt ou isotônica) ajustada num mês separado, para que scores de produtos raros e comuns sejam comparáveis.
+- **Probabilidade calibrada.** Calibração ajustada num mês separado (2016-04). Na run `real_20261221` ela é Platt global (`per_product=False`): uma função monótona única para todos os produtos, que deixa o score na escala de probabilidade sem mudar a ordem das ofertas. Não torna produtos raros e comuns comparáveis entre si; isso exigiria calibração por produto, que não foi usada.
 - **Operação.** Monitoramento mensal com PSI e drift de nulos, export em modelo estrela para Power BI (MAP@K agregado como soma/contagem, nunca média de médias) e job Databricks em YAML.
 
 ## Limitações
