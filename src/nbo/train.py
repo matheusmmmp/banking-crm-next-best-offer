@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+import gc
 import time
 from typing import Any
 
@@ -102,7 +103,7 @@ class GradientBoostedPairModel:
             transformers=[
                 (
                     "product",
-                    OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                    OneHotEncoder(handle_unknown="ignore", sparse_output=False, dtype=np.float32),
                     ["product_id"],
                 ),
                 (
@@ -141,13 +142,23 @@ class GradientBoostedPairModel:
             )
 
         self.pipeline_ = Pipeline([("pre", preprocessor), ("classifier", clf)])
-        self.pipeline_.fit(train_df[self.input_columns_], y_arr)
+        self.pipeline_.fit(self._model_input(train_df), y_arr)
         return self
+
+    def _model_input(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Model columns with numeric features as float32 (memory: the matrix is half of float64).
+
+        XGBoost bins on float32 internally, so its trees are unchanged; LightGBM bins the
+        float32-rounded values. Applied identically at fit and predict time.
+        """
+        frame = df[self.input_columns_]
+        numeric = self.input_columns_[1:]
+        return frame.astype({c: np.float32 for c in numeric})
 
     def predict_scores(self, eval_df: pd.DataFrame) -> np.ndarray:
         if self.pipeline_ is None:
             raise RuntimeError(f"{self.model_name} must be fitted before predict_scores")
-        probs = self.pipeline_.predict_proba(eval_df[self.input_columns_])[:, 1].astype(float)
+        probs = self.pipeline_.predict_proba(self._model_input(eval_df))[:, 1].astype(float)
         if self.unsupported_products_:
             mask = eval_df["product_id"].astype(str).isin(self.unsupported_products_).to_numpy()
             if mask.any():
@@ -219,7 +230,10 @@ def run_temporal_experiments(
     Strictly forbids any rows with `target_month > calibration_month` from entering this stage.
     Returns `(fitted_artifacts, validation_table, candidate_champion, refit_train_df, cal_df)`.
     """
-    obs = dataset.loc[dataset["observed"].eq(True)].copy()
+    observed = dataset["observed"].eq(True)
+    # Memory: reuse the frame when every row is observed; `.loc[mask]` already returns a new frame.
+    obs = dataset if bool(observed.all()) else dataset.loc[observed]
+    del observed
     if obs.empty:
         raise ValueError("No observed rows available for temporal experiments")
     if obs["target_month"].max() > calibration_month:
@@ -230,14 +244,15 @@ def run_temporal_experiments(
 
     val_records: list[dict[str, Any]] = []
     for val_month in validation_months:
-        train_fold = obs.loc[obs["target_month"] < val_month].copy()
-        val_fold = obs.loc[obs["target_month"] == val_month].copy()
+        train_fold = obs.loc[obs["target_month"] < val_month]
+        val_fold = obs.loc[obs["target_month"] == val_month]
         if train_fold.empty or val_fold.empty:
             continue
 
         actual_val = build_observable_actual_map(snapshots, targets_df, target_month=val_month)
         observable_cids = {cid for cid, _ in actual_val}
-        val_eval_rows = val_fold.loc[val_fold["customer_id"].astype(str).isin(observable_cids)].copy()
+        val_eval_rows = val_fold.loc[val_fold["customer_id"].astype(str).isin(observable_cids)]
+        del val_fold
 
         for code in model_codes:
             t0 = time.monotonic()
@@ -271,6 +286,11 @@ def run_temporal_experiments(
                     "seconds": float(time.monotonic() - t0),
                 }
             )
+            # Memory: one fitted model at a time.
+            del model, scores, ranked, preds
+            gc.collect()
+        del train_fold, val_eval_rows, actual_val
+        gc.collect()
 
     if not val_records:
         raise ValueError("No non-empty validation folds were produced")
@@ -281,8 +301,10 @@ def run_temporal_experiments(
     candidate_champion = str(mean_scores.idxmax())
 
     # Refit strictly on months < calibration_month, then calibrate on isolated calibration_month
-    refit_train = obs.loc[obs["target_month"] < calibration_month].copy()
-    cal_df = obs.loc[obs["target_month"] == calibration_month].copy()
+    refit_train = obs.loc[obs["target_month"] < calibration_month]
+    cal_df = obs.loc[obs["target_month"] == calibration_month]
+    del obs
+    gc.collect()
     if refit_train.empty or cal_df.empty:
         raise ValueError("Refit training or isolated calibration split is empty")
 
@@ -299,5 +321,7 @@ def run_temporal_experiments(
         fitted_artifacts[code] = CalibratedArtifact(
             model_code=code, model=model, calibrator=calibrator
         )
+        del model, cal_raw
+        gc.collect()
 
     return fitted_artifacts, validation_df, candidate_champion, refit_train, cal_df

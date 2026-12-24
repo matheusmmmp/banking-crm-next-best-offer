@@ -11,6 +11,8 @@ Stages:
 """
 from __future__ import annotations
 
+import gc
+
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -231,6 +233,9 @@ def run_train_stage(
             validate="many_to_one",
         )
     )
+    # Memory: the merged dataset replaces its inputs for the rest of the stage.
+    del candidates, features
+    gc.collect()
 
     fitted, val_df, champion, refit_train, cal_df = run_temporal_experiments(
         dataset=dataset,
