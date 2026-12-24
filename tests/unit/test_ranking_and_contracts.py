@@ -77,12 +77,12 @@ class RankingAndContractTests(unittest.TestCase):
             rank_scored_candidates(cands, k=7, products=self.products)
 
     def test_profile_and_protocol_configs_validate(self) -> None:
-        protocol = load_protocol(REPO_ROOT / "configs" / "protocol.yml")
+        protocol = load_protocol(REPO_ROOT / "src" / "nbo" / "configs" / "protocol.yml")
         self.assertEqual(str(protocol.final_test), "2016-05")
         self.assertTrue(protocol.test_sealed)
 
         for name in ("smoke.yml", "dev.yml", "full.yml"):
-            cfg = load_run_config(REPO_ROOT / "configs" / name, base_dir=REPO_ROOT)
+            cfg = load_run_config(REPO_ROOT / "src" / "nbo" / "configs" / name, base_dir=REPO_ROOT)
             self.assertEqual(cfg.top_k, 7)
 
         # Out-of-order temporal protocol must fail validation

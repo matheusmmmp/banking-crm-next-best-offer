@@ -13,3 +13,49 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python scripts/run_pipeline.py --out outputs/ci_run
       - run: python -m nbo.smoke --out outputs/ci_smoke
+
+  models-and-tracking:
+    # C1/C2, SHAP, MLflow pyfunc + local registry, and fsspec run stores.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[models]" fsspec
+      - run: python -m unittest discover -s tests -v
+      - run: nbo synthetic-all --out outputs/ci_trees --models B0,B1,B2,B2_possession,C1,C2 --tracking --register
+
+  spark-delta:
+    # Spark/Delta parity and stages (ingest -> prepare -> collected Silver == pandas loader).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: python -m pip install -e ".[spark]"
+      - run: python -m unittest discover -s tests/integration -t tests -v
+        env:
+          NBO_SPARK_TEST: "1"
+          NBO_DELTA_TEST: "1"
+
+  wheel:
+    # The Databricks job installs this wheel: profiles must ship inside it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip wheel --no-deps --wheel-dir dist .
+      - run: python -m pip install dist/*.whl
+      - name: Run from outside the checkout
+        run: |
+          cd "$RUNNER_TEMP"
+          nbo synthetic-all --out runs/wheel_ci --commit "$GITHUB_SHA"
+          python -c "import json; f=json.load(open('runs/wheel_ci/frozen.json')); assert f['git_commit']=='$GITHUB_SHA', f['git_commit']"

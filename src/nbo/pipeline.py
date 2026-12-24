@@ -1,14 +1,17 @@
 """Unified reproducible CLI for Banking CRM Next Best Offer (NBO).
 
 Stages:
-- ingest: validate authorized raw CSV + SHA-256 manifest -> Bronze/Silver/Quarantine (Spark/Delta)
-- prepare: build point-in-time Gold tables (Spark/Delta)
+- ingest: validate authorized raw CSV + SHA-256 manifest; on Spark profiles also
+  Bronze -> Silver + Quarantine Delta tables (idempotent per source file)
+- prepare: point-in-time Gold Delta tables for the configured customer sample (Spark)
 - train: expanding-window validation, candidate selection, isolated calibration, freeze + SHA-256
 - evaluate: atomic single-open sealed final test (`open("x")`), bootstrap CI, SHAP, BI star schema
 - score: serving-safe unlabeled monthly scoring (never reads labels)
 - synthetic-all: local-smoke end-to-end run (train -> evaluate -> score) on synthetic data only
 """
 from __future__ import annotations
+
+import gc
 
 import argparse
 from datetime import datetime, timezone
@@ -22,7 +25,15 @@ from typing import Any
 import joblib
 import pandas as pd
 
-from .config import RunConfig, load_run_config
+from .config import (
+    PROFILE_CONFIG_FILES,
+    RunConfig,
+    expand_env,
+    load_profile,
+    load_run_config,
+    resolve_location,
+    uses_spark,
+)
 from .competition import load_competition_snapshots
 from .contracts import (
     SANTANDER_PRODUCTS,
@@ -52,16 +63,14 @@ from .metrics import (
 from .monitoring import build_monitoring_monthly_rows
 from .score import score_cutoff_batch
 from .synthetic import DATA_KIND_SYNTHETIC, generate_synthetic_snapshots
+from .storage import RunStore
+from .tracking import capture_environment, log_training_run
 from .train import GradientBoostedPairModel, run_temporal_experiments
 
 logger = get_logger("nbo.pipeline")
 
-PROFILE_CONFIG_MAP: dict[str, str] = {
-    "local-smoke": "configs/smoke.yml",
-    "local-competition": "configs/local_competition.yml",
-    "databricks-dev": "configs/dev.yml",
-    "full": "configs/full.yml",
-}
+# Kept for backward compatibility; profiles now ship inside the package (nbo/configs).
+PROFILE_CONFIG_MAP: dict[str, str] = {k: f"nbo/configs/{v}" for k, v in PROFILE_CONFIG_FILES.items()}
 
 
 def _repo_root() -> Path:
@@ -97,8 +106,7 @@ def get_git_revision() -> str:
 def _resolve_profile_config(profile: str, config_path: Path | None) -> RunConfig:
     if config_path is not None:
         return load_run_config(config_path)
-    rel = PROFILE_CONFIG_MAP[profile]
-    return load_run_config(_repo_root() / rel, base_dir=_repo_root())
+    return load_profile(profile)
 
 
 def _resolve_split_months(cfg: RunConfig) -> dict[str, Any]:
@@ -129,14 +137,18 @@ def _load_local_tables(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame | None, list[str], str]:
     """Build Silver/Gold tables locally (synthetic smoke or sampled competition CSV), bounded by upper_target_month."""
     dq = cfg.raw.get("data_quality", {})
-    if cfg.profile == "local-competition":
+    if uses_spark(cfg):
+        from .spark_stages import load_snapshots_spark
+
+        raw_snaps, products, data_version, source_file = load_snapshots_spark(cfg)
+    elif cfg.profile == "local-competition":
         sampling = cfg.raw.get("sampling", {})
         paths = cfg.raw.get("paths", {})
         raw_snaps, products, data_version = load_competition_snapshots(
-            _repo_root() / str(paths.get("raw_dir", "data/raw")),
+            resolve_location(str(paths.get("raw_dir", "data/raw"))),
             sample_fraction=float(sampling.get("sample_fraction", 0.02)),
             hash_salt=str(sampling.get("hash_salt", "nbo_v1_local")),
-            cache_dir=_repo_root() / str(paths.get("cache_dir", "outputs/cache")),
+            cache_dir=resolve_location(str(paths.get("cache_dir", "outputs/cache"))),
         )
         source_file = "data/raw/train_ver2.csv"
     else:
@@ -188,6 +200,7 @@ def run_train_stage(
     out_dir: Path,
     model_codes: list[str],
     tracking: bool = False,
+    register: bool = False,
 ) -> dict[str, Any]:
     """Run expanding-window validation, isolated calibration, optional MLflow, and freeze."""
     if (out_dir / "frozen.json").exists() or (out_dir / "final_opened.json").exists():
@@ -195,16 +208,17 @@ def run_train_stage(
             f"Immutable run directory {out_dir} already contains frozen/evaluated artifacts; "
             "use a fresh --out directory."
         )
-    if cfg.profile not in ("local-smoke", "local-competition"):
-        raise NotImplementedError(
-            "Competition profile training requires Spark/Delta Gold tables produced by E2 ingest+prepare."
-        )
+    if cfg.profile not in ("local-smoke", "local-competition") and not uses_spark(cfg):
+        raise NotImplementedError(f"Profile {cfg.profile} has no snapshot source for training.")
 
     splits = _resolve_split_months(cfg)
     silver, features, candidates, targets, products, data_version = _load_local_tables(
         cfg, upper_target_month=splits["calibration"], include_targets=True
     )
     assert targets is not None
+    source_label = "delta_silver" if uses_spark(cfg) else (
+        "competition_csv" if cfg.profile == "local-competition" else "synthetic_in_memory"
+    )
 
     dataset = (
         candidates.merge(
@@ -219,6 +233,9 @@ def run_train_stage(
             validate="many_to_one",
         )
     )
+    # Memory: the merged dataset replaces its inputs for the rest of the stage.
+    del candidates, features
+    gc.collect()
 
     fitted, val_df, champion, refit_train, cal_df = run_temporal_experiments(
         dataset=dataset,
@@ -260,52 +277,49 @@ def run_train_stage(
     )
     model_sha = compute_file_sha256(models_path)
 
-    mlflow_run_id: str | None = None
-    if tracking:
-        import mlflow
+    environment = capture_environment(_repo_root())
+    _write_json(out_dir / "environment.json", environment)
 
-        if not os.getenv("MLFLOW_TRACKING_URI"):
-            tracking_uri = (
-                "databricks"
-                if os.getenv("DATABRICKS_RUNTIME_VERSION")
-                else f"sqlite:///{(out_dir / 'mlflow.db').resolve().as_posix()}"
-            )
-            mlflow.set_tracking_uri(tracking_uri)
-        mlflow.set_experiment(os.getenv("NBO_MLFLOW_EXPERIMENT", "Banking CRM NBO"))
-        with mlflow.start_run(run_name=run_id) as run:
-            mlflow_run_id = run.info.run_id
-            mlflow.log_params(
-                {
-                    "profile": cfg.profile,
-                    "data_kind": cfg.data_kind,
-                    "execution_engine": cfg.execution_engine,
-                    "seed": cfg.seed,
-                    "data_version": data_version,
-                    "feature_version": FEATURE_VERSION_E3,
-                    "git_commit": get_git_revision(),
-                    "calibration_month": str(splits["calibration"]),
-                    "champion_candidate": champion,
-                    "train_pairs": len(refit_train),
-                    "calibration_pairs": len(cal_df),
-                }
-            )
-            for row in val_df.itertuples(index=False):
-                mlflow.log_metric(f"{row.model}_map{row.k}_{row.validation_target_month}", row.map_at_k)
-            mlflow.log_artifact(str(out_dir / "validation.csv"))
-            mlflow.log_artifact(str(out_dir / "train_support.csv"))
-            mlflow.log_dict(
-                {
-                    "champion_candidate": champion,
-                    "promotion_status": "candidate_not_promoted",
-                    "data_kind": cfg.data_kind,
-                    "limitations": "offline propensity ranking only; no causal or commercial eligibility claim",
-                },
-                "model_card.json",
-            )
+    mlflow_info: dict[str, Any] = {}
+    if tracking:
+        mlflow_cfg = cfg.raw.get("mlflow", {})
+        experiment = expand_env(
+            str(mlflow_cfg.get("experiment", os.getenv("NBO_MLFLOW_EXPERIMENT", "Banking CRM NBO")))
+        )
+        registered_model = (
+            expand_env(str(mlflow_cfg.get("registered_model", "nbo_ranker"))) if register else None
+        )
+        mlflow_info = log_training_run(
+            out_dir=out_dir,
+            run_name=run_id,
+            params={
+                "profile": cfg.profile,
+                "data_kind": cfg.data_kind,
+                "execution_engine": cfg.execution_engine,
+                "seed": cfg.seed,
+                "data_version": data_version,
+                "feature_version": FEATURE_VERSION_E3,
+                "git_commit": environment["git_commit"],
+                "calibration_month": str(splits["calibration"]),
+                "champion_candidate": champion,
+                "train_pairs": len(refit_train),
+                "calibration_pairs": len(cal_df),
+                "model_sha256": model_sha,
+            },
+            validation_df=val_df,
+            champion_code=champion,
+            champion_artifact=fitted[champion],
+            input_example=cal_df,
+            experiment=experiment,
+            registered_model=registered_model,
+            environment=environment,
+        )
+    mlflow_run_id: str | None = mlflow_info.get("mlflow_run_id")
 
     frozen: dict[str, Any] = {
         "run_id": run_id,
         "git_commit": get_git_revision(),
+        "git_dirty": environment.get("git_dirty"),
         "profile": cfg.profile,
         "data_kind": cfg.data_kind,
         "execution_engine": cfg.execution_engine,
@@ -322,6 +336,14 @@ def run_train_stage(
         "products": products,
         "model_sha256": model_sha,
         "mlflow_run_id": mlflow_run_id,
+        "registered_model_version": mlflow_info.get("registered_version"),
+        "snapshot_source": source_label,
+        "environment": {
+            "python": environment["python"],
+            "platform": environment["platform"],
+            "databricks_runtime": environment["databricks_runtime"],
+            "key_packages": environment["key_packages"],
+        },
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(out_dir / "frozen.json", frozen)
@@ -367,8 +389,12 @@ def run_evaluate_stage(
     out_dir: Path,
     open_final_test: bool = False,
     verify_git_commit: bool = True,
+    store: RunStore | None = None,
 ) -> dict[str, Any]:
-    """Open the sealed final test AT MOST ONCE using atomic OS file creation (`open('x')`)."""
+    """Open the sealed final test AT MOST ONCE using atomic OS file creation (`open('x')`).
+
+    With a remote ``store`` the seal is created at the destination before labels are read.
+    """
     frozen, bundle = load_frozen_bundle(cfg, out_dir, verify_git_commit=verify_git_commit)
 
     if cfg.profile != "local-smoke" and not open_final_test:
@@ -377,17 +403,16 @@ def run_evaluate_stage(
         )
 
     # Atomic single-open marker BEFORE any test labels are loaded.
-    seal_path = out_dir / "final_opened.json"
-    with seal_path.open("x", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "run_id": frozen["run_id"],
-                "opened_at_utc": datetime.now(timezone.utc).isoformat(),
-                "final_test_month": frozen["final_test_month"],
-            },
-            handle,
-            indent=2,
-        )
+    seal_payload = {
+        "run_id": frozen["run_id"],
+        "opened_at_utc": datetime.now(timezone.utc).isoformat(),
+        "final_test_month": frozen["final_test_month"],
+    }
+    if store is not None and store.remote:
+        store.create_exclusive("final_opened.json", seal_payload)
+    else:
+        with (out_dir / "final_opened.json").open("x", encoding="utf-8") as handle:
+            json.dump(seal_payload, handle, indent=2)
 
     splits = _resolve_split_months(cfg)
     final_month: pd.Period = splits["final_test"]
@@ -680,7 +705,7 @@ def run_score_stage(
         "ranked_rows": int(len(ranked)),
         "ranked_customers": int(ranked["customer_id"].nunique()) if not ranked.empty else 0,
         "labels_used": False,
-        "output_file": str(out_path),
+        "output_file": out_path.relative_to(out_dir).as_posix(),
     }
     _write_json(out_dir / "scoring_summary.json", result)
     return result
@@ -692,23 +717,43 @@ def main(argv: list[str] | None = None) -> None:
         "stage",
         choices=["ingest", "prepare", "train", "evaluate", "score", "synthetic-all"],
     )
-    parser.add_argument(
-        "--profile",
-        default="local-smoke",
-        choices=["local-smoke", "local-competition", "databricks-dev", "full"],
-    )
+    parser.add_argument("--profile", default="local-smoke", choices=sorted(PROFILE_CONFIG_FILES))
     parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--source", type=Path, default=None)
-    parser.add_argument("--out", type=Path, default=Path("outputs/nbo-run"))
+    parser.add_argument("--source", default=None, help="Raw CSV (local path, /Volumes/... or fsspec URL)")
+    parser.add_argument(
+        "--out",
+        default="outputs/nbo-run",
+        help="Run directory: local path, /Volumes/... or fsspec URL (abfss://, s3://, gs://)",
+    )
     parser.add_argument("--models", default="B0,B1,B2,B2_possession")
     parser.add_argument("--tracking", action="store_true")
+    parser.add_argument(
+        "--register",
+        action="store_true",
+        help="With --tracking: register the champion candidate (no alias; promotion stays manual)",
+    )
     parser.add_argument("--open-final-test", action="store_true")
     parser.add_argument("--authorized-source", action="store_true")
     parser.add_argument("--commit", default=None)
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Set an environment variable used by the profile (e.g. NBO_CATALOG=workspace); "
+        "serverless jobs take parameters, not environment variables",
+    )
     args = parser.parse_args(argv)
 
+    for item in args.env:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            parser.error(f"--env expects KEY=VALUE, got {item!r}")
+        os.environ[key] = value
     if args.commit:
         os.environ["NBO_COMMIT_SHA"] = args.commit
+    if args.register and not args.tracking:
+        parser.error("--register requires --tracking")
 
     cfg = _resolve_profile_config(args.profile, args.config)
     model_codes = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -720,31 +765,66 @@ def main(argv: list[str] | None = None) -> None:
             )
         if args.source is None:
             raise ValueError("--source path is required for ingest stage")
-        manifest = generate_data_manifest(
-            [args.source],
-            output_path=args.out / "manifest.json",
-            expected_products=SANTANDER_PRODUCTS,
-        )
-        print(json.dumps(manifest, indent=2))
+        with RunStore(args.out) as store:
+            if uses_spark(cfg):
+                from .spark_stages import run_ingest_spark
+
+                result: Any = run_ingest_spark(
+                    cfg, source=args.source, run_id=store.run_id, store_dir=store.local_dir
+                )
+            else:
+                result = generate_data_manifest(
+                    [resolve_location(args.source)],
+                    output_path=store.local_dir / "manifest.json",
+                    expected_products=SANTANDER_PRODUCTS,
+                )
+        print(json.dumps(result, indent=2, default=str))
     elif args.stage == "prepare":
-        raise NotImplementedError(
-            "Spark/Delta prepare stage requires an active Spark runtime with ingested Silver Delta table."
-        )
+        if not uses_spark(cfg):
+            raise NotImplementedError(
+                "prepare builds Gold Delta tables; use a Spark profile (databricks-dev, databricks-repro, full). "
+                "Local profiles build Gold in memory inside train/evaluate/score."
+            )
+        from .spark_stages import run_prepare_spark
+
+        with RunStore(args.out) as store:
+            result = run_prepare_spark(cfg, run_id=store.run_id, store_dir=store.local_dir)
+        print(json.dumps(result, indent=2, default=str))
     elif args.stage == "train":
-        frozen = run_train_stage(cfg, out_dir=args.out, model_codes=model_codes, tracking=args.tracking)
+        with RunStore(args.out) as store:
+            if store.has("frozen.json") or store.has("final_opened.json"):
+                raise FileExistsError(f"Immutable run directory {store.location} already has a freeze.")
+            frozen = run_train_stage(
+                cfg,
+                out_dir=store.local_dir,
+                model_codes=model_codes,
+                tracking=args.tracking,
+                register=args.register,
+            )
         print(json.dumps(frozen, indent=2))
     elif args.stage == "evaluate":
-        res = run_evaluate_stage(cfg, out_dir=args.out, open_final_test=args.open_final_test)
+        with RunStore(args.out) as store:
+            res = run_evaluate_stage(
+                cfg, out_dir=store.local_dir, open_final_test=args.open_final_test, store=store
+            )
         print(json.dumps(res["summary"], indent=2))
     elif args.stage == "score":
-        res = run_score_stage(cfg, out_dir=args.out)
+        with RunStore(args.out) as store:
+            res = run_score_stage(cfg, out_dir=store.local_dir)
         print(json.dumps(res, indent=2))
     elif args.stage == "synthetic-all":
         if cfg.profile != "local-smoke":
             raise ValueError("synthetic-all is restricted to profile=local-smoke")
-        frozen = run_train_stage(cfg, out_dir=args.out, model_codes=model_codes, tracking=args.tracking)
-        eval_res = run_evaluate_stage(cfg, out_dir=args.out, open_final_test=True)
-        score_res = run_score_stage(cfg, out_dir=args.out)
+        with RunStore(args.out) as store:
+            frozen = run_train_stage(
+                cfg,
+                out_dir=store.local_dir,
+                model_codes=model_codes,
+                tracking=args.tracking,
+                register=args.register,
+            )
+            eval_res = run_evaluate_stage(cfg, out_dir=store.local_dir, open_final_test=True, store=store)
+            score_res = run_score_stage(cfg, out_dir=store.local_dir)
         print(
             json.dumps(
                 {

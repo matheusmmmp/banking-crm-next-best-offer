@@ -1,0 +1,139 @@
+# Databricks Jobs (DAB), target `azure` — classic single-node job cluster for the training that
+# runs out of memory on Free Edition serverless (best-effort, not resizable; 2026-12-24 run).
+# Same `nbo` CLI and stages as target `dev`. Safeguards: no cron schedule; the sealed 2016-05 test
+# is never opened by a job; registration sets no alias (promotion to `champion` is manual).
+# Host comes from the CLI profile (`--profile <azure-profile>`), never from this file.
+
+targets:
+  azure:
+    resources:
+      jobs:
+        nbo_ingest_prepare_train:
+          name: nbo-ingest-prepare-train-freeze
+          max_concurrent_runs: 1
+          timeout_seconds: 14400
+          job_clusters: &nbo_cluster
+            - job_cluster_key: nbo_single_node
+              new_cluster:
+                # DBR 17.3 LTS: Python 3.12, so the pinned xgboost 3.4.1 / shap 0.54.1 wheels install.
+                spark_version: ${var.spark_version}
+                # Memory-optimized single node (default Standard_E4ds_v5: 4 vCPU, 32 GB) fits the
+                # 4-vCPU default quota of a new subscription; override with --var node_type_id=...
+                node_type_id: ${var.node_type_id}
+                num_workers: 0
+                data_security_mode: SINGLE_USER
+                spark_conf:
+                  spark.databricks.cluster.profile: singleNode
+                  spark.master: "local[*, 4]"
+                custom_tags:
+                  ResourceClass: SingleNode
+                azure_attributes:
+                  availability: ON_DEMAND_AZURE
+          tasks:
+            - task_key: ingest
+              job_cluster_key: nbo_single_node
+              libraries: &nbo_libs
+                - whl: ../dist/*.whl
+                # Pinned to the environment of run real_20261221 (frozen.json -> environment).
+                - pypi: {package: numpy==2.2.2}
+                - pypi: {package: pandas==2.2.3}
+                - pypi: {package: scikit-learn==1.6.1}
+                - pypi: {package: lightgbm==4.7.0}
+                - pypi: {package: xgboost==3.4.1}
+                - pypi: {package: shap==0.54.1}
+                - pypi: {package: mlflow}
+              python_wheel_task:
+                package_name: banking_crm_next_best_offer
+                entry_point: nbo
+                parameters:
+                  - ingest
+                  - --profile
+                  - ${var.profile}
+                  - --source
+                  - /Volumes/${var.catalog}/${var.schema}/${var.volume}/raw/train_ver2.csv
+                  - --authorized-source
+                  - --out
+                  - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+                  - --env
+                  - NBO_CATALOG=${var.catalog}
+                  - --env
+                  - NBO_SCHEMA=${var.schema}
+                  - --env
+                  - NBO_VOLUME=${var.volume}
+                  - --commit
+                  - ${var.git_commit}
+            - task_key: prepare
+              depends_on:
+                - task_key: ingest
+              job_cluster_key: nbo_single_node
+              libraries: *nbo_libs
+              python_wheel_task:
+                package_name: banking_crm_next_best_offer
+                entry_point: nbo
+                parameters:
+                  - prepare
+                  - --profile
+                  - ${var.profile}
+                  - --out
+                  - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+                  - --env
+                  - NBO_CATALOG=${var.catalog}
+                  - --env
+                  - NBO_SCHEMA=${var.schema}
+                  - --env
+                  - NBO_VOLUME=${var.volume}
+                  - --commit
+                  - ${var.git_commit}
+            - task_key: train_freeze
+              depends_on:
+                - task_key: prepare
+              job_cluster_key: nbo_single_node
+              libraries: *nbo_libs
+              python_wheel_task:
+                package_name: banking_crm_next_best_offer
+                entry_point: nbo
+                parameters:
+                  - train
+                  - --profile
+                  - ${var.profile}
+                  - --out
+                  - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+                  - --models
+                  - B0,B1,B2,B2_possession,C1,C2
+                  - --tracking
+                  - --register
+                  - --env
+                  - NBO_CATALOG=${var.catalog}
+                  - --env
+                  - NBO_SCHEMA=${var.schema}
+                  - --env
+                  - NBO_VOLUME=${var.volume}
+                  - --commit
+                  - ${var.git_commit}
+
+        nbo_batch_score:
+          name: nbo-monthly-batch-score
+          max_concurrent_runs: 1
+          timeout_seconds: 3600
+          job_clusters: *nbo_cluster
+          tasks:
+            - task_key: score
+              job_cluster_key: nbo_single_node
+              libraries: *nbo_libs
+              python_wheel_task:
+                package_name: banking_crm_next_best_offer
+                entry_point: nbo
+                parameters:
+                  - score
+                  - --profile
+                  - ${var.profile}
+                  - --out
+                  - /Volumes/${var.catalog}/${var.schema}/${var.volume}/runs/${var.run_id}
+                  - --env
+                  - NBO_CATALOG=${var.catalog}
+                  - --env
+                  - NBO_SCHEMA=${var.schema}
+                  - --env
+                  - NBO_VOLUME=${var.volume}
+                  - --commit
+                  - ${var.git_commit}

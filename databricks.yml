@@ -1,12 +1,19 @@
-# Databricks Declarative Automation Bundle (DAB) — Banking CRM NBO
-# STATUS: NOT EXECUTED (requires authenticated Databricks workspace & CLI validation).
-# Zero paid resources provisioned by default; no schedules; no automatic promotion.
+# Databricks Asset Bundle — Banking CRM NBO
+# Targets:
+#   dev   — Databricks Free Edition, serverless jobs (resources/jobs.yml). validate + deploy run
+#           2026-12-24: ingest and prepare PASS, train ran out of memory (Free Edition compute is
+#           best-effort and cannot be resized).
+#   azure — Azure Databricks, classic single-node memory-optimized job cluster
+#           (resources/jobs_azure.yml). NOT VALIDATED yet: no workspace.
+# No host in this file: it comes from the CLI profile (`--profile <name>`) or DATABRICKS_HOST.
+# No schedules, no automatic final-test opening, no automatic model promotion (alias `champion` is manual).
 
 bundle:
   name: banking-crm-next-best-offer
 
 include:
   - resources/jobs.yml
+  - resources/jobs_azure.yml
 
 artifacts:
   nbo:
@@ -15,14 +22,37 @@ artifacts:
     build: python -m pip wheel --no-deps --wheel-dir dist .
 
 variables:
-  source_csv:
-    description: Private UC Volume path to authorized Kaggle train_ver2.csv
-  output_root:
-    description: Private UC Volume output directory per immutable run_id
+  catalog:
+    description: Unity Catalog catalog (Free Edition default catalog is `workspace`)
+    default: workspace
+  schema:
+    description: Schema for Bronze/Silver/Gold tables and the registered model
+    default: nbo
+  volume:
+    description: Volume holding raw/ (authorized Kaggle CSV + manifest.json) and runs/
+    default: nbo
+  profile:
+    description: Spark profile (databricks-repro reproduces the 2 % sample of run real_20261221)
+    default: databricks-repro
+  run_id:
+    description: Immutable run directory name under /Volumes/<catalog>/<schema>/<volume>/runs/
+    default: dbx_repro_001
   git_commit:
-    description: Frozen Git SHA matching the built wheel artifact
+    description: Git SHA of the built wheel (CI passes github.sha)
+    default: unknown
+  node_type_id:
+    description: "azure only: single-node VM; Standard_E4ds_v5 = 4 vCPU / 32 GB, fits a new subscription's 4-vCPU quota"
+    default: Standard_E4ds_v5
+  spark_version:
+    description: "azure only: Databricks Runtime with Python 3.12 (17.3 LTS) so xgboost 3.4.1 / shap 0.54.1 install"
+    default: 17.3.x-scala2.13
 
 targets:
   dev:
     mode: development
     default: true
+
+  azure:
+    # Deploy: databricks bundle deploy -t azure --profile <azure-profile> --var catalog=<uc-catalog>
+    # (a new Azure workspace's default catalog is usually named after the workspace, not `workspace`).
+    mode: development

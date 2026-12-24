@@ -49,7 +49,7 @@ def main() -> None:
                 "Use a new --out path or pass --overwrite."
             )
 
-    cfg = load_run_config(REPO_ROOT / "configs" / "smoke.yml", base_dir=REPO_ROOT)
+    cfg = load_run_config(REPO_ROOT / "src" / "nbo" / "configs" / "smoke.yml", base_dir=REPO_ROOT)
     model_codes = [m.strip() for m in args.models.split(",") if m.strip()]
 
     print(f"[1/4] Training, temporal validation, calibration, and freeze ({cfg.data_kind})...")

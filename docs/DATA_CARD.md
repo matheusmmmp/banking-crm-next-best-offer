@@ -2,7 +2,7 @@
 
 ## 1. Identificação e Proveniência
 - **Benchmark alvo**: [Santander Product Recommendation (Kaggle)](https://www.kaggle.com/competitions/santander-product-recommendation/data).
-- **Status atual dos dados reais**: **NÃO BAIXADOS / BLOCKED** — exige aceite das regras da competição pelo proprietário da conta e armazenamento privado em `data/raw/` (gitignored). Nenhum CSV da competição é versionado ou redistribuído neste repositório.
+- **Status atual dos dados reais**: baixados em 21/12/2026 pelo proprietário da conta, após aceite das regras da competição, para `data/raw/` (gitignored); `train_ver2.csv` com SHA-256 `51f919f6cc7145b2…` no `manifest.json`. Em 24/12/2026 o mesmo arquivo foi copiado para um Volume privado do Unity Catalog (Databricks Free Edition) com o mesmo SHA-256. Nenhum CSV da competição é versionado ou redistribuído neste repositório.
 - **Aviso do organizador**: os registros da competição **não representam a base real de clientes do Santander Espanha** nem devem ser generalizados para clientes de nenhum outro banco.
 - **Dados sintéticos (`SYNTHETIC_SMOKE_ONLY`)**: usados exclusivamente para testes de infraestrutura, contratos e anti-leakage (`src/nbo/synthetic.py`: 300 clientes `SYN-0000`..`SYN-0299`, 8 produtos fictícios `P0`..`P7`, lacunas mensais, dropouts e estados `NULL` controlados por seed).
 
@@ -13,7 +13,7 @@
 - **Elegibilidade de benchmark vs elegibilidade comercial**: produto é candidato em $t$ se e somente se `state(c, p, t) == 0`. Não substitui elegibilidade creditícia, suitability, consentimento ou compliance real.
 - **Qualidade (Quarantine)**: chaves nulas/duplicadas, datas inválidas ou indicadores fora de `{0, 1, NULL}` vão para quarentena com fail-fast (`DataQualityError`) acima de `max_quarantine_rate`.
 
-## 3. Protocolo Temporal Pré-Registrado (`configs/protocol.yml`)
+## 3. Protocolo Temporal Pré-Registrado (`src/nbo/configs/protocol.yml`)
 - **Treino**: `target_month` de `2015-02` a `2016-01`
 - **Validação expansiva**: `2016-02` e `2016-03`
 - **Calibração isolada**: `2016-04` (população natural)

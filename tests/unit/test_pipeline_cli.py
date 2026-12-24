@@ -24,7 +24,7 @@ from verify_bi import verify_bi_directory  # noqa: E402
 
 class PipelineAndGovernanceTests(unittest.TestCase):
     def test_train_freeze_atomic_single_open_tamper_and_score(self) -> None:
-        cfg = load_run_config(REPO_ROOT / "configs" / "smoke.yml", base_dir=REPO_ROOT)
+        cfg = load_run_config(REPO_ROOT / "src" / "nbo" / "configs" / "smoke.yml", base_dir=REPO_ROOT)
 
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "run_001"
@@ -72,8 +72,11 @@ class PipelineAndGovernanceTests(unittest.TestCase):
         dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
         jobs = yaml.safe_load((REPO_ROOT / "resources" / "jobs.yml").read_text(encoding="utf-8"))
         self.assertEqual(dab["bundle"]["name"], "banking-crm-next-best-offer")
-        self.assertIn("nbo_ingest_and_train", jobs["resources"]["jobs"])
-        self.assertIn("nbo_batch_score", jobs["resources"]["jobs"])
+        for target in ("dev", "azure"):
+            self.assertIn(target, dab["targets"])
+        dev_jobs = jobs["targets"]["dev"]["resources"]["jobs"]
+        self.assertIn("nbo_ingest_prepare_train", dev_jobs)
+        self.assertIn("nbo_batch_score", dev_jobs)
 
 
 if __name__ == "__main__":

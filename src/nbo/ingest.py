@@ -39,9 +39,10 @@ class IngestResult:
 
 def compute_file_sha256(path: Path | str, chunk_size: int = 1024 * 1024) -> str:
     """Stream-compute SHA-256 digest of a file without loading it into memory."""
-    file_path = Path(path)
+    from .storage import open_binary
+
     hasher = hashlib.sha256()
-    with file_path.open("rb") as handle:
+    with open_binary(str(path)) as handle:
         while chunk := handle.read(chunk_size):
             hasher.update(chunk)
     return hasher.hexdigest()
@@ -111,6 +112,14 @@ def generate_data_manifest(
     return manifest
 
 
+HASH_BUCKETS = 10_000
+
+
+def sample_threshold(fraction: float) -> int:
+    """Bucket threshold shared by the pandas and Spark samplers (identical customers)."""
+    return int(fraction * HASH_BUCKETS)
+
+
 def customer_hash_mask(
     customer_ids: pd.Series,
     fraction: float,
@@ -122,11 +131,11 @@ def customer_hash_mask(
     if fraction == 1.0:
         return pd.Series(True, index=customer_ids.index)
 
-    threshold = int(fraction * 10_000)
+    threshold = sample_threshold(fraction)
 
     def _keep(cid: Any) -> bool:
         digest = hashlib.sha256(f"{salt}:{cid}".encode("utf-8")).hexdigest()
-        bucket = int(digest[:8], 16) % 10_000
+        bucket = int(digest[:8], 16) % HASH_BUCKETS
         return bucket < threshold
 
     return customer_ids.map(_keep)

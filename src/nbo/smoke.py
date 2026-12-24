@@ -49,7 +49,7 @@ logger = get_logger("nbo.smoke")
 
 
 def _default_config_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "configs" / "smoke.yml"
+    return Path(__file__).resolve().parent / "configs" / "smoke.yml"
 
 
 def main(out: Path, config_path: Path | None = None) -> list[dict[str, Any]]:

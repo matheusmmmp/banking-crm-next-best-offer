@@ -1,0 +1,32 @@
+# Reproduces run real_20261221 on Spark/Delta: same 2 % customer sample (same salt and
+# hash as local-competition), same models and seed. A portability check, never a new
+# model selection: the 2016-05 test was already opened once by real_20261221.
+profile: databricks-repro
+data_kind: COMPETITION_SANTANDER
+execution_engine: pyspark_delta
+protocol_path: protocol.yml
+seed: 42
+top_k: 7
+precision_denominator: k
+sampling:
+  sample_by_customer_hash: true
+  sample_fraction: 0.02
+  hash_salt: "nbo_v1_local"
+  max_collect_rows: 1000000
+# Storage: Unity Catalog Volume (POSIX path on Databricks) or any fsspec URL
+# (abfss://, s3://, gs://). Tables: Unity Catalog names, or Delta paths for local Spark.
+paths:
+  raw_dir: "/Volumes/${NBO_CATALOG}/${NBO_SCHEMA}/${NBO_VOLUME:-nbo}/raw"
+  runs_root: "/Volumes/${NBO_CATALOG}/${NBO_SCHEMA}/${NBO_VOLUME:-nbo}/runs"
+  bronze_table: "${NBO_CATALOG}.${NBO_SCHEMA}.bronze_santander_raw"
+  silver_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_customer_snapshots"
+  quarantine_table: "${NBO_CATALOG}.${NBO_SCHEMA}.silver_quarantine"
+  gold_prefix: "${NBO_CATALOG}.${NBO_SCHEMA}.gold"
+  output_dir: outputs/repro
+mlflow:
+  experiment: "${NBO_MLFLOW_EXPERIMENT:-/Shared/banking-crm-nbo}"
+  registered_model: "${NBO_CATALOG}.${NBO_SCHEMA}.nbo_ranker"
+data_quality:
+  max_quarantine_rate: 0.02
+  fail_on_duplicate_keys: true
+  fail_on_schema_mismatch: true
