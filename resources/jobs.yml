@@ -10,7 +10,7 @@ resources:
       environments: &nbo_env
         - environment_key: default
           spec:
-            environment_version: "2"
+            environment_version: "3"  # Python 3.12: xgboost 3.4.1 and shap 0.54.1 have no 3.11 wheels (v2 = 3.11)
             dependencies:
               - ../dist/*.whl
               # Pinned to the environment of run real_20261221 (frozen.json -> environment).
