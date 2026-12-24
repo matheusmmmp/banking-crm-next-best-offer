@@ -72,8 +72,11 @@ class PipelineAndGovernanceTests(unittest.TestCase):
         dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
         jobs = yaml.safe_load((REPO_ROOT / "resources" / "jobs.yml").read_text(encoding="utf-8"))
         self.assertEqual(dab["bundle"]["name"], "banking-crm-next-best-offer")
-        self.assertIn("nbo_ingest_prepare_train", jobs["resources"]["jobs"])
-        self.assertIn("nbo_batch_score", jobs["resources"]["jobs"])
+        for target in ("dev", "azure"):
+            self.assertIn(target, dab["targets"])
+        dev_jobs = jobs["targets"]["dev"]["resources"]["jobs"]
+        self.assertIn("nbo_ingest_prepare_train", dev_jobs)
+        self.assertIn("nbo_batch_score", dev_jobs)
 
 
 if __name__ == "__main__":

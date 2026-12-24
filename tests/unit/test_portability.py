@@ -153,22 +153,56 @@ if __name__ == "__main__":
 
 
 class BundleContractTests(unittest.TestCase):
-    def test_job_tasks_call_existing_cli_stages_with_known_profiles(self) -> None:
+    """Jobs live per target: `dev` (serverless, resources/jobs.yml) and `azure` (classic, resources/jobs_azure.yml)."""
+
+    def _bundle(self):
         import yaml
 
         repo = Path(__file__).resolve().parents[2]
         bundle = yaml.safe_load((repo / "databricks.yml").read_text(encoding="utf-8"))
-        jobs = yaml.safe_load((repo / "resources" / "jobs.yml").read_text(encoding="utf-8"))
+        jobs_by_target = {}
+        for inc in bundle["include"]:
+            doc = yaml.safe_load((repo / inc).read_text(encoding="utf-8"))
+            self.assertNotIn("resources", doc, f"{inc}: jobs must be scoped to a target")
+            for target, body in doc["targets"].items():
+                self.assertIn(target, bundle["targets"])
+                jobs_by_target.setdefault(target, {}).update(body["resources"]["jobs"])
+        return bundle, jobs_by_target
+
+    def test_job_tasks_call_existing_cli_stages_with_known_profiles(self) -> None:
+        bundle, jobs_by_target = self._bundle()
         default_profile = bundle["variables"]["profile"]["default"]
         self.assertIn(default_profile, PROFILE_CONFIG_FILES)
         stages = {"ingest", "prepare", "train", "evaluate", "score"}
-        for job in jobs["resources"]["jobs"].values():
-            self.assertNotIn("schedule", job)
+        self.assertEqual(set(jobs_by_target), {"dev", "azure"})
+        for target, jobs in jobs_by_target.items():
+            self.assertEqual(set(jobs), {"nbo_ingest_prepare_train", "nbo_batch_score"}, target)
+            for job in jobs.values():
+                self.assertNotIn("schedule", job)
+                for task in job["tasks"]:
+                    params = task["python_wheel_task"]["parameters"]
+                    self.assertIn(params[0], stages)
+                    self.assertNotIn("--open-final-test", params)
+                    envs = [params[i + 1] for i, p in enumerate(params) if p == "--env"]
+                    self.assertTrue(all("=" in e for e in envs))
+                    if "--register" in params:
+                        self.assertIn("--tracking", params)
+
+    def test_targets_carry_no_host_and_azure_uses_single_node_py312(self) -> None:
+        bundle, jobs_by_target = self._bundle()
+        for name, target in bundle["targets"].items():
+            self.assertNotIn("host", (target or {}).get("workspace", {}), name)
+        self.assertNotIn("workspace", bundle)
+        for job in jobs_by_target["azure"].values():
+            (cluster,) = job["job_clusters"]
+            spec = cluster["new_cluster"]
+            self.assertEqual(spec["num_workers"], 0)
+            self.assertEqual(spec["spark_conf"]["spark.databricks.cluster.profile"], "singleNode")
+            self.assertEqual(spec["node_type_id"], "${var.node_type_id}")
             for task in job["tasks"]:
-                params = task["python_wheel_task"]["parameters"]
-                self.assertIn(params[0], stages)
-                self.assertNotIn("--open-final-test", params)
-                envs = [params[i + 1] for i, p in enumerate(params) if p == "--env"]
-                self.assertTrue(all("=" in e for e in envs))
-                if "--register" in params:
-                    self.assertIn("--tracking", params)
+                self.assertEqual(task["job_cluster_key"], cluster["job_cluster_key"])
+                pins = {lib["pypi"]["package"] for lib in task["libraries"] if "pypi" in lib}
+                self.assertIn("xgboost==3.4.1", pins)
+        self.assertTrue(bundle["variables"]["spark_version"]["default"].startswith("17.3"))
+        for job in jobs_by_target["dev"].values():
+            self.assertEqual(job["environments"][0]["spec"]["environment_version"], "3")

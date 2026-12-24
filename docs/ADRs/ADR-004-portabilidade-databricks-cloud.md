@@ -20,3 +20,10 @@ O pipeline rodava só em pandas local (run `real_20261221`). O `databricks.yml` 
 - O perfil `full` (base completa) ainda não treina: coletar 13,6 M linhas para pandas excede o limite de memória de propósito. Treino distribuído fica fora deste porte.
 - Spark local no Windows exige `winutils.exe` (Hadoop); os testes Spark rodam no job `spark-delta` do CI (Linux) ou no Databricks.
 - `databricks bundle validate`/deploy ainda não foram executados num workspace.
+
+## Atualização 2026-12-24: Free Edition e target `azure`
+
+- Free Edition (target `dev`): o ambiente serverless 2 é Python 3.11 e não instala `xgboost==3.4.1`/`shap==0.54.1` (sem wheels 3.11); passou para o ambiente 3 (Python 3.12). `ingest` e `prepare` rodaram e reproduzem a amostra da run `real_20261221`; `train` estourou a memória duas vezes, como na máquina local. O compute do Free Edition é best-effort e não aceita tamanho.
+- Decisão: o treino vai para Azure Databricks num job cluster clássico single-node com memória alta (variável `node_type_id`, padrão `Standard_E4ds_v5`, 4 vCPU / 32 GB, dentro da cota de 4 vCPU de assinatura nova), DBR 17.3 LTS (Python 3.12). O código de treino não muda; não há redução de memória.
+- Os jobs ficam por target (`targets.<t>.resources`) em `resources/jobs.yml` (dev) e `resources/jobs_azure.yml` (azure), para que cada workspace receba só o compute que suporta.
+

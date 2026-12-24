@@ -96,13 +96,21 @@ O mesmo CLI roda em Databricks ([ADR-004](docs/ADRs/ADR-004-portabilidade-databr
 | `train` / `score` | CSV amostrado | Silver amostrada (mesmo hash e mesma `data_version` do pandas) |
 | `--tracking --register` | MLflow com SQLite na pasta da run | MLflow do workspace, modelo em `catalog.schema.nbo_ranker`, sem alias |
 
+Dois targets no [databricks.yml](databricks.yml), com os mesmos jobs `ingest → prepare → train` e `score`. O host vem do perfil do CLI (`--profile`), nunca do arquivo.
+
+| Target | Compute | Estado |
+|---|---|---|
+| `dev` | Free Edition, serverless (ambiente 3, Python 3.12) — [resources/jobs.yml](resources/jobs.yml) | `validate` e `deploy` rodaram em 24/12/2026; `ingest` e `prepare` PASS (mesma `data_version` e 276.102 linhas da run `real_20261221`); `train` sem memória (compute do Free Edition não é redimensionável) |
+| `azure` | Azure Databricks, job cluster clássico single-node (padrão `Standard_E4ds_v5`, 32 GB; DBR 17.3 LTS) — [resources/jobs_azure.yml](resources/jobs_azure.yml) | NOT RUN: sem workspace |
+
 ```bash
 python -m pip install -e ".[spark,models]"
-databricks bundle deploy -t dev --var git_commit=$(git rev-parse HEAD)
-databricks bundle run nbo_ingest_prepare_train -t dev
+databricks bundle deploy -t dev --profile <perfil> --var git_commit=$(git rev-parse --short HEAD)
+databricks bundle run nbo_ingest_prepare_train -t dev --profile <perfil>
+# Azure: -t azure --profile <perfil-azure> --var catalog=<catálogo> [--var node_type_id=...]
 ```
 
-O CSV autorizado e o `manifest.json` vão em `/Volumes/<catalog>/<schema>/nbo/raw/`. O perfil `databricks-repro` usa a mesma amostra de 2 % da run `real_20261221`; o job não abre o teste de 2016-05. Até 23/12/2026 o bundle não foi validado nem implantado num workspace, e o caminho Spark/Delta não foi executado: os testes dele estão no job `spark-delta` do CI (Linux), porque Spark local no Windows exige `winutils.exe`.
+O CSV autorizado e o `manifest.json` vão em `/Volumes/<catalog>/<schema>/nbo/raw/`. O perfil `databricks-repro` usa a mesma amostra de 2 % da run `real_20261221`; nenhum job abre o teste de 2016-05 nem define o alias `champion`. Os testes do caminho Spark/Delta rodam no job `spark-delta` do CI (Linux), porque Spark local no Windows exige `winutils.exe`.
 
 ## Estrutura
 
